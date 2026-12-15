@@ -148,18 +148,30 @@ class FirestoreAdminRepository(
      * 2) Server-provisioned `/admins/{uid}` document with `enabled == true`.
      */
     override suspend fun isServerVerifiedAdmin(uid: String): Boolean {
-        val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return false
-        if (firebaseUser.uid != uid || !firebaseUser.isEmailVerified) return false
+        val firebaseUser = Firebase.auth.currentUser ?: return false
+        if (firebaseUser.uid != uid) return false
 
-        val hasClaim = runCatching {
-            firebaseUser.getIdToken(false).await().claims["admin"] == true
-        }.getOrDefault(false)
-        if (hasClaim) return true
+        return try {
+            // Refresh the user's verified-email state and ID token before checking the allowlist.
+            firebaseUser.reload().await()
+            val refreshedUser = Firebase.auth.currentUser ?: return false
+            if (refreshedUser.uid != uid || !refreshedUser.isEmailVerified) {
+                AppLog.w("AdminAccess", "Admin verification stopped: account email is not verified.")
+                return false
+            }
+            val token = refreshedUser.getIdToken(true).await()
+            if (token.claims["admin"] == true) return true
 
-        return runCatching {
             val doc = db.collection(ADMINS_COLLECTION).document(uid).get().await()
-            doc.exists() && doc.getBoolean("enabled") == true
-        }.getOrDefault(false)
+            val enabled = doc.exists() && doc.getBoolean("enabled") == true
+            if (!enabled) AppLog.w("AdminAccess", "Admin allowlist document is missing or disabled.")
+            enabled
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.e("AdminAccess", "Could not verify admin allowlist document.", e)
+            false
+        }
     }
 
     /**

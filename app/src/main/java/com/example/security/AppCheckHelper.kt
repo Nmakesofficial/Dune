@@ -7,6 +7,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
+import kotlinx.coroutines.tasks.await
 
 private const val TAG = "AppCheckInit"
 
@@ -57,5 +58,26 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
     } catch (e: Exception) {
         AppLog.e(TAG, "Failed to initialize Firebase App Check", e)
+    }
+}
+
+/**
+ * Returns the local Firebase App Check debug secret for this installation.
+ * This is intentionally available only in debug builds so a tester can register
+ * the token from a phone without ADB/Logcat. Never expose it in release builds.
+ */
+suspend fun readDebugAppCheckSecret(context: Context): String? {
+    if (!BuildConfig.DEBUG) return null
+    return try {
+        // Triggers DebugAppCheckProviderFactory to generate and persist its secret.
+        FirebaseAppCheck.getInstance().getAppCheckToken(false).await()
+        val persistenceKey = FirebaseApp.getInstance().persistenceKey
+        context.applicationContext.getSharedPreferences(
+            "$DEBUG_STORE_PREFIX$persistenceKey",
+            Context.MODE_PRIVATE
+        ).getString(DEBUG_SECRET_KEY, null)?.takeIf { it.isNotBlank() }
+    } catch (e: Exception) {
+        AppLog.e(TAG, "Unable to obtain the local App Check debug secret.", e)
+        null
     }
 }

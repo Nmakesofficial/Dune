@@ -40,7 +40,7 @@ Authentication > Sign-in method > فعّل **Google**.
   و`gemini-3.5-flash-lite` للمسارات السريعة، و`gemini-3.8-flash-lite-tts` لتحويل النص إلى كلام.
 - توليد الصور يتم عبر Dune Image Engine على Cloudflare؛ راجع dune-image-engine/README.md للنشر.
 - App Check: سجّل التطبيق بمزوّد Play Integrity (يُستخدم في بناء release فقط، ويعمل مع النسخ المنشورة عبر Google Play).
-- بناء debug يستخدم Debug Provider: أضف توكن الـ debug من اللوج (`AppCheckInit`) في Console > App Check > Manage debug tokens.
+- بناء debug يستخدم Debug Provider. في نسخة Debug المحدّثة افتح الإعدادات ← «إصلاح اتصال Firebase (Debug)»، انسخ الرمز الظاهر، ثم أضفه من Console > App Check > تطبيق Android > Manage debug tokens. لا تشارك الرمز.
 
 ## 5. GitHub Actions (Secrets)
 Settings > Secrets and variables > Actions:

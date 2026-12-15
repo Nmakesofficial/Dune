@@ -50,9 +50,10 @@ class GeminiAiService(
     companion object {
         private const val TAG = "GeminiAiService"
 
-        val MODEL_PRIMARY_TEXT = if (AiBackendConfig.GEMINI_PAID_TIER) "gemini-3.8-flash" else "gemini-3.5-flash-lite"
-        val MODEL_VOICE_CHAT = MODEL_PRIMARY_TEXT
-        val MODEL_FAST_TEXT = if (AiBackendConfig.GEMINI_PAID_TIER) "gemini-3.5-flash-lite" else "gemini-3.1-flash-lite"
+        // Keep the runtime model IDs aligned with FIREBASE_SETUP.md and the enabled Firebase AI models.
+        val MODEL_PRIMARY_TEXT = if (AiBackendConfig.GEMINI_PAID_TIER) "gemini-3.8-flash" else "gemini-3.5-flash"
+        val MODEL_VOICE_CHAT = "gemini-3.8-flash"
+        val MODEL_FAST_TEXT = "gemini-3.5-flash-lite"
         const val MODEL_TTS = "gemini-3.8-flash-lite-tts"
 
         private const val PRIMARY_TIMEOUT_MS = 25_000L

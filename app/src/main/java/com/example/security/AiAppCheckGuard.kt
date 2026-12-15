@@ -12,7 +12,7 @@ object AiAppCheckGuard {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            throw IllegalStateException("App Check token unavailable", e)
+            throw IllegalStateException("Firebase App Check token unavailable. In Debug builds, register this installation token from Settings > Firebase connection repair.", e)
         }
     }
 }

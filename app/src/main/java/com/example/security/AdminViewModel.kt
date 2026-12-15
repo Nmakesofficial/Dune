@@ -142,7 +142,10 @@ class AdminViewModel(
                             isVerifiedAdmin = isServerAdmin,
                             ownAccount = record,
                             isRecordDeleted = false,
-                            errorMessage = null
+                            errorMessage = if (!isServerAdmin && record.role == AccountRole.ADMIN) {
+                                if (isArabicUi()) "الحساب يحمل ADMIN لكن تعذر على التطبيق التحقق من مستند admins. افتح إعدادات Firebase Debug لتسجيل رمز App Check، ثم تحقق من قواعد Firestore والمشروع."
+                                else "The account record says ADMIN, but the app could not verify /admins/{uid}. Register the Debug App Check token, then verify Firestore rules and Firebase project."
+                            } else null
                         )
                     }
                 }

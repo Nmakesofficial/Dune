@@ -73,8 +73,10 @@ jobs:
               printf '%s' "$GOOGLE_SERVICES_JSON" | tr -d '[:space:]' | base64 -d > app/google-services.json
             fi
           else
-            echo "::warning::GOOGLE_SERVICES_JSON secret is not set. The APK will build but Firebase (Auth, Firestore, AI) will not work."
+            echo "::error::GOOGLE_SERVICES_JSON secret is not set (Settings > Secrets and variables > Actions). Without it the APK has no Firebase or Google Sign-In config."
+            exit 1
           fi
+          python3 scripts/verify-firebase-config.py app/google-services.json
           : > .env
           if [ -n "$ADMIN_EMAIL" ]; then
             printf 'ADMIN_EMAIL=%s\n' "$ADMIN_EMAIL" >> .env

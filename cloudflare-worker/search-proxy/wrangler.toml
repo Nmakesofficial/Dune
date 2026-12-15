@@ -1,0 +1,16 @@
+name = "dune-search-proxy"
+main = "src/index.js"
+compatibility_date = "2025-11-01"
+
+[[durable_objects.bindings]]
+name = "RATE"
+class_name = "RateDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RateDO"]
+
+[vars]
+FIREBASE_PROJECT_ID = "dune-b2643"
+RATE_PER_MINUTE = "20"
+# Secret: TINYFISH_API_KEY  (npx wrangler secret put TINYFISH_API_KEY)

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/dune_sand" />
+    <item
+        android:drawable="@drawable/ic_splash_camel"
+        android:gravity="center" />
+    <item
+        android:drawable="@drawable/splash_branding_nmakes"
+        android:width="200dp"
+        android:height="80dp"
+        android:gravity="bottom|center_horizontal"
+        android:bottom="24dp" />
+</layer-list>

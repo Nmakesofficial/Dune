@@ -1,0 +1,892 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+             request.auth.token.email is string &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isAdminClaim() {
+      return hasVerifiedEmail() &&
+             request.auth.token.get('admin', false) == true;
+    }
+
+    function isAdminDoc() {
+      return hasVerifiedEmail() &&
+             exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.enabled == true;
+    }
+
+    function isAppAdmin() {
+      return isAdminClaim() || isAdminDoc();
+    }
+
+    function isValidUserAccountStatus(status) {
+      return status in ['PENDING', 'APPROVED', 'REJECTED', 'SUSPENDED', 'BANNED'];
+    }
+
+    function isValidUserAccount(data, uid) {
+      return data.keys().hasAll([
+               'uid', 'email', 'emailLower', 'displayName',
+               'status', 'role', 'createdAt', 'updatedAt', 'lastSignInAt'
+             ]) &&
+             data.keys().hasOnly([
+               'uid', 'email', 'emailLower', 'displayName',
+               'status', 'role', 'statusNote',
+               'createdAt', 'updatedAt', 'lastSignInAt',
+               'reviewedByEmail', 'reviewedAt',
+               'imagePlan', 'dailyImageLimit', 'imageGenerationEnabled'
+             ]) &&
+             data.uid == uid &&
+             isValidId(data.uid) &&
+             isNonEmptyString(data.email, 254) &&
+             isNonEmptyString(data.emailLower, 254) &&
+             data.emailLower == data.email.lower() &&
+             isBoundedString(data.displayName, 120) &&
+             isValidUserAccountStatus(data.status) &&
+             data.role in ['USER', 'ADMIN'] &&
+             (!('imagePlan' in data) || data.imagePlan in ['FREE', 'PRO', 'MAX']) &&
+             (!('dailyImageLimit' in data) || (data.dailyImageLimit is int && data.dailyImageLimit >= 1 && data.dailyImageLimit <= 100000)) &&
+             (!('imageGenerationEnabled' in data) || data.imageGenerationEnabled is bool) &&
+             !(data.role == 'ADMIN' && data.status != 'APPROVED') &&
+             (!('statusNote' in data) || isBoundedString(data.statusNote, 300)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt) &&
+             isValidTimestamp(data.lastSignInAt) &&
+             (!('reviewedByEmail' in data) || isNonEmptyString(data.reviewedByEmail, 254)) &&
+             (!('reviewedAt' in data) || isValidTimestamp(data.reviewedAt));
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSha256Hex(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidSecurityLevel(level) {
+      return level in ['STRICT', 'BALANCED', 'STANDARD'];
+    }
+
+    function isValidOperationType(op) {
+      return op in [
+        'PURCHASE',
+        'EXTERNAL_MESSAGE',
+        'SHARE_PERSONAL_DATA',
+        'DELETE_FILE',
+        'EXTERNAL_UPLOAD',
+        'SENSITIVE_ACCOUNT_CHANGE',
+        'POLICY_CHANGE'
+      ];
+    }
+
+    function isValidMemberList(members, parentUid) {
+      return members is list &&
+             members.size() >= 1 &&
+             members.size() <= 12 &&
+             members[0] is string &&
+             parentUid in members;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function familyDoc(familyId) {
+      return get(/databases/$(database)/documents/families/$(familyId));
+    }
+
+    function familyExists(familyId) {
+      return exists(/databases/$(database)/documents/families/$(familyId));
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints (Standalone Anti-Update-Gap Helpers)
+    // -------------------------------------------------------------------------
+    function isValidFamily(data, familyId) {
+      return data.keys().hasAll([
+               'parentUid', 'parentEmail', 'parentEmailHash',
+               'activeParentDeviceId', 'parentDeviceName',
+               'parentPublicKeyBase64', 'parentKeyHardwareBacked',
+               'parentKeyAlgorithm', 'parentDeviceStatus',
+               'revokedDeviceCount', 'protectionEnabled',
+               'securityLevel', 'activePolicyVersion',
+               'summaryEnabled', 'summaryShareEmail',
+               'memberUids', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'parentUid', 'parentEmail', 'parentEmailHash',
+               'activeParentDeviceId', 'parentDeviceName',
+               'parentPublicKeyBase64', 'parentKeyHardwareBacked',
+               'parentKeyAlgorithm', 'parentDeviceStatus',
+               'recoveryCodeHash', 'revokedDeviceCount',
+               'protectionEnabled', 'securityLevel',
+               'activePolicyVersion', 'summaryEnabled',
+               'summaryShareEmail', 'memberUids',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.parentUid == familyId &&
+             isValidId(data.parentUid) &&
+             isNonEmptyString(data.parentEmail, 254) &&
+             isSha256Hex(data.parentEmailHash) &&
+             isValidId(data.activeParentDeviceId) &&
+             isNonEmptyString(data.parentDeviceName, 120) &&
+             isNonEmptyString(data.parentPublicKeyBase64, 1024) &&
+             data.parentKeyHardwareBacked is bool &&
+             data.parentKeyAlgorithm == 'EC_P256_SHA256' &&
+             data.parentDeviceStatus in ['ACTIVE', 'REVOKED'] &&
+             (!('recoveryCodeHash' in data) || isSha256Hex(data.recoveryCodeHash)) &&
+             data.revokedDeviceCount is int &&
+             data.revokedDeviceCount >= 0 &&
+             data.revokedDeviceCount <= 100 &&
+             data.protectionEnabled is bool &&
+             isValidSecurityLevel(data.securityLevel) &&
+             data.activePolicyVersion is int &&
+             data.activePolicyVersion >= 0 &&
+             data.activePolicyVersion <= 1000000 &&
+             data.summaryEnabled is bool &&
+             isBoundedString(data.summaryShareEmail, 254) &&
+             isValidMemberList(data.memberUids, familyId) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEmailLock(data) {
+      return data.keys().hasAll(['parentUid', 'familyId', 'createdAt']) &&
+             data.keys().hasOnly(['parentUid', 'familyId', 'createdAt']) &&
+             isValidId(data.parentUid) &&
+             data.familyId == data.parentUid &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidSignedPolicy(data, familyId) {
+      return data.keys().hasAll([
+               'familyId', 'parentUid', 'memberUids', 'version',
+               'protectionEnabled', 'securityLevel', 'summaryEnabled',
+               'requireApprovalActions', 'rules', 'canonicalPayload',
+               'payloadSha256', 'signatureBase64', 'signerDeviceId',
+               'signerPublicKeyBase64', 'issuedAtEpochMs', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'familyId', 'parentUid', 'memberUids', 'version',
+               'protectionEnabled', 'securityLevel', 'summaryEnabled',
+               'requireApprovalActions', 'rules', 'canonicalPayload',
+               'payloadSha256', 'signatureBase64', 'signerDeviceId',
+               'signerPublicKeyBase64', 'issuedAtEpochMs', 'createdAt'
+             ]) &&
+             data.familyId == familyId &&
+             data.parentUid == familyId &&
+             isValidMemberList(data.memberUids, familyId) &&
+             data.version is int &&
+             data.version >= 1 &&
+             data.version <= 1000000 &&
+             data.protectionEnabled is bool &&
+             isValidSecurityLevel(data.securityLevel) &&
+             data.summaryEnabled is bool &&
+             data.requireApprovalActions is list &&
+             data.requireApprovalActions.size() <= 16 &&
+             (data.requireApprovalActions.size() == 0 || data.requireApprovalActions[0] is string) &&
+             data.rules is list &&
+             data.rules.size() <= 60 &&
+             (data.rules.size() == 0 || data.rules[0] is map) &&
+             isNonEmptyString(data.canonicalPayload, 32000) &&
+             isSha256Hex(data.payloadSha256) &&
+             isNonEmptyString(data.signatureBase64, 512) &&
+             isValidId(data.signerDeviceId) &&
+             isNonEmptyString(data.signerPublicKeyBase64, 1024) &&
+             data.issuedAtEpochMs is int &&
+             data.issuedAtEpochMs > 0 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidPairingCode(data) {
+      return data.keys().hasAll([
+               'familyId', 'parentUid', 'parentDeviceId', 'parentPublicKeyBase64',
+               'nonce', 'signatureBase64', 'status', 'expiresAtEpochMs',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'familyId', 'parentUid', 'parentDeviceId', 'parentPublicKeyBase64',
+               'nonce', 'signatureBase64', 'status', 'expiresAtEpochMs',
+               'childUid', 'childDeviceId', 'childDeviceName', 'childProfileLabel',
+               'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.familyId) &&
+             data.parentUid == data.familyId &&
+             isValidId(data.parentDeviceId) &&
+             isNonEmptyString(data.parentPublicKeyBase64, 1024) &&
+             isNonEmptyString(data.nonce, 128) &&
+             isNonEmptyString(data.signatureBase64, 512) &&
+             data.status in ['OPEN', 'CLAIMED', 'APPROVED', 'REJECTED', 'EXPIRED'] &&
+             data.expiresAtEpochMs is int &&
+             data.expiresAtEpochMs > 0 &&
+             (!('childUid' in data) || isValidId(data.childUid)) &&
+             (!('childDeviceId' in data) || isValidId(data.childDeviceId)) &&
+             (!('childDeviceName' in data) || isNonEmptyString(data.childDeviceName, 120)) &&
+             (!('childProfileLabel' in data) || isNonEmptyString(data.childProfileLabel, 80)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChildDevice(data, familyId, childDeviceId) {
+      return data.keys().hasAll([
+               'familyId', 'parentUid', 'childUid', 'childDeviceId',
+               'deviceName', 'profileLabel', 'status', 'pairingCodeHash',
+               'appliedPolicyVersion', 'memberUids', 'lastSyncedEpochMs',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'familyId', 'parentUid', 'childUid', 'childDeviceId',
+               'deviceName', 'profileLabel', 'status', 'pairingCodeHash',
+               'appliedPolicyVersion', 'memberUids', 'lastSyncedEpochMs',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.familyId == familyId &&
+             data.parentUid == familyId &&
+             isValidId(data.childUid) &&
+             data.childDeviceId == childDeviceId &&
+             isNonEmptyString(data.deviceName, 120) &&
+             isNonEmptyString(data.profileLabel, 80) &&
+             data.status in ['ACTIVE', 'REVOKED'] &&
+             isSha256Hex(data.pairingCodeHash) &&
+             data.appliedPolicyVersion is int &&
+             data.appliedPolicyVersion >= 0 &&
+             isValidMemberList(data.memberUids, familyId) &&
+             data.childUid in data.memberUids &&
+             data.lastSyncedEpochMs is int &&
+             data.lastSyncedEpochMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidApprovalRequest(data, familyId) {
+      return data.keys().hasAll([
+               'familyId', 'parentUid', 'childUid', 'childDeviceId',
+               'childProfileLabel', 'memberUids', 'operationType',
+               'operationTitle', 'destination', 'affectedResources',
+               'consequences', 'payloadSha256', 'challengeNonce',
+               'challengeExpiresAtEpochMs', 'status', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'familyId', 'parentUid', 'childUid', 'childDeviceId',
+               'childProfileLabel', 'memberUids', 'operationType',
+               'operationTitle', 'destination', 'affectedResources',
+               'consequences', 'payloadSha256', 'challengeNonce',
+               'challengeExpiresAtEpochMs', 'status',
+               'decisionSignatureBase64', 'decisionSignerDeviceId',
+               'decisionExpiresAtEpochMs', 'decidedAtEpochMs',
+               'consumedAtEpochMs', 'createdAt', 'updatedAt'
+             ]) &&
+             data.familyId == familyId &&
+             data.parentUid == familyId &&
+             isValidId(data.childUid) &&
+             isValidId(data.childDeviceId) &&
+             isNonEmptyString(data.childProfileLabel, 80) &&
+             isValidMemberList(data.memberUids, familyId) &&
+             data.childUid in data.memberUids &&
+             isValidOperationType(data.operationType) &&
+             isNonEmptyString(data.operationTitle, 160) &&
+             isBoundedString(data.destination, 240) &&
+             isNonEmptyString(data.affectedResources, 500) &&
+             isNonEmptyString(data.consequences, 500) &&
+             isSha256Hex(data.payloadSha256) &&
+             isNonEmptyString(data.challengeNonce, 128) &&
+             data.challengeExpiresAtEpochMs is int &&
+             data.challengeExpiresAtEpochMs > 0 &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED', 'EXPIRED', 'CONSUMED'] &&
+             (!('decisionSignatureBase64' in data) || isNonEmptyString(data.decisionSignatureBase64, 512)) &&
+             (!('decisionSignerDeviceId' in data) || isValidId(data.decisionSignerDeviceId)) &&
+             (!('decisionExpiresAtEpochMs' in data) || (data.decisionExpiresAtEpochMs is int && data.decisionExpiresAtEpochMs > 0)) &&
+             (!('decidedAtEpochMs' in data) || (data.decidedAtEpochMs is int && data.decidedAtEpochMs > 0)) &&
+             (!('consumedAtEpochMs' in data) || (data.consumedAtEpochMs is int && data.consumedAtEpochMs > 0)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAuditLog(data, familyId) {
+      return data.keys().hasAll([
+               'familyId', 'parentUid', 'actorUid', 'actorRole',
+               'actorDeviceId', 'memberUids', 'eventType', 'summary',
+               'outcome', 'policyVersion', 'prevHash', 'entryHash',
+               'occurredAtEpochMs', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'familyId', 'parentUid', 'actorUid', 'actorRole',
+               'actorDeviceId', 'memberUids', 'eventType', 'summary',
+               'outcome', 'policyVersion', 'prevHash', 'entryHash',
+               'occurredAtEpochMs', 'createdAt'
+             ]) &&
+             data.familyId == familyId &&
+             data.parentUid == familyId &&
+             isValidId(data.actorUid) &&
+             data.actorRole in ['PARENT', 'CHILD', 'SYSTEM'] &&
+             isValidId(data.actorDeviceId) &&
+             isValidMemberList(data.memberUids, familyId) &&
+             isNonEmptyString(data.eventType, 80) &&
+             isNonEmptyString(data.summary, 400) &&
+             data.outcome in ['ALLOWED', 'DENIED', 'PENDING', 'REVOKED', 'VERIFIED', 'ERROR'] &&
+             data.policyVersion is int &&
+             data.policyVersion >= 0 &&
+             isSha256Hex(data.prevHash) &&
+             isSha256Hex(data.entryHash) &&
+             data.occurredAtEpochMs is int &&
+             data.occurredAtEpochMs > 0 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidChildMembership(data, childUid) {
+      return data.keys().hasAll([
+               'childUid', 'familyId', 'parentUid', 'childDeviceId',
+               'parentPublicKeyBase64', 'status', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'childUid', 'familyId', 'parentUid', 'childDeviceId',
+               'parentPublicKeyBase64', 'status', 'createdAt', 'updatedAt'
+             ]) &&
+             data.childUid == childUid &&
+             isValidId(data.familyId) &&
+             data.parentUid == data.familyId &&
+             isValidId(data.childDeviceId) &&
+             isNonEmptyString(data.parentPublicKeyBase64, 1024) &&
+             data.status in ['ACTIVE', 'REVOKED'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. /parentEmailLocks/{emailHash} — One Parent Email Per Family
+    // -------------------------------------------------------------------------
+    match /parentEmailLocks/{emailHash} {
+      allow get: if isSignedIn() &&
+                    isSha256Hex(emailHash) &&
+                    existing().parentUid == request.auth.uid;
+
+      allow list: if false;
+
+      allow create: if hasVerifiedEmail() &&
+                       isSha256Hex(emailHash) &&
+                       isValidEmailLock(incoming()) &&
+                       incoming().parentUid == request.auth.uid &&
+                       incoming().familyId == request.auth.uid;
+
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. /families/{familyId} — Single Parent & Single Trusted Parent Device
+    // -------------------------------------------------------------------------
+    match /families/{familyId} {
+      // Only parent or explicitly approved family members may read
+      allow get: if isSignedIn() &&
+                    isValidId(familyId) &&
+                    (request.auth.uid == familyId || request.auth.uid in existing().memberUids);
+
+      allow list: if false;
+
+      // One family per parent UID; requires verified Google email matching token email;
+      // rejects any second parent registration because doc ID == parentUid.
+      allow create: if hasVerifiedEmail() &&
+                       isValidId(familyId) &&
+                       request.auth.uid == familyId &&
+                       isValidFamily(incoming(), familyId) &&
+                       incoming().parentEmail == request.auth.token.email.lower() &&
+                       incoming().parentDeviceStatus == 'ACTIVE' &&
+                       incoming().revokedDeviceCount == 0 &&
+                       incoming().memberUids.size() == 1 &&
+                       incoming().memberUids[0] == request.auth.uid;
+
+      // Action-based updates — STRICTLY Parent ONLY (children can never write)
+      allow update: if hasVerifiedEmail() &&
+                       isValidId(familyId) &&
+                       request.auth.uid == existing().parentUid &&
+                       isValidFamily(incoming(), familyId) &&
+                       incoming().parentUid == existing().parentUid &&
+                       incoming().parentEmail == existing().parentEmail &&
+                       incoming().parentEmailHash == existing().parentEmailHash &&
+                       incoming().parentKeyAlgorithm == existing().parentKeyAlgorithm &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action A: Update policy/protection settings (parent device MUST be ACTIVE; anti-rollback on policy version)
+                         (
+                           existing().parentDeviceStatus == 'ACTIVE' &&
+                           incoming().activePolicyVersion >= existing().activePolicyVersion &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'protectionEnabled', 'securityLevel', 'activePolicyVersion',
+                             'summaryEnabled', 'summaryShareEmail', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action B: Approve/revoke child membership in memberUids (parentUid stays included)
+                         (
+                           existing().parentDeviceStatus == 'ACTIVE' &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'memberUids', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action C: High-assurance revoke current parent device (ACTIVE -> REVOKED only)
+                         (
+                           existing().parentDeviceStatus == 'ACTIVE' &&
+                           incoming().parentDeviceStatus == 'REVOKED' &&
+                           incoming().revokedDeviceCount == existing().revokedDeviceCount + 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'parentDeviceStatus', 'revokedDeviceCount', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action D: Replace parent device ONLY after prior device was REVOKED (blocks silent second parent device!)
+                         (
+                           existing().parentDeviceStatus == 'REVOKED' &&
+                           incoming().parentDeviceStatus == 'ACTIVE' &&
+                           incoming().activeParentDeviceId != existing().activeParentDeviceId &&
+                           incoming().parentPublicKeyBase64 != existing().parentPublicKeyBase64 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'activeParentDeviceId', 'parentDeviceName',
+                             'parentPublicKeyBase64', 'parentKeyHardwareBacked',
+                             'parentDeviceStatus', 'recoveryCodeHash', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if false;
+
+      // -----------------------------------------------------------------------
+      // 3. /families/{familyId}/policies/{versionId} — Immutable Signed Policies
+      // -----------------------------------------------------------------------
+      match /policies/{versionId} {
+        allow get: if isSignedIn() &&
+                      isValidId(familyId) &&
+                      isValidId(versionId) &&
+                      (request.auth.uid == familyId || request.auth.uid in existing().memberUids);
+
+        allow list: if isSignedIn() &&
+                       (request.auth.uid == familyId || request.auth.uid in existing().memberUids);
+
+        // Parent creates a new strictly higher version while parent device is ACTIVE
+        allow create: if hasVerifiedEmail() &&
+                         isValidId(familyId) &&
+                         isValidId(versionId) &&
+                         request.auth.uid == familyId &&
+                         isValidSignedPolicy(incoming(), familyId) &&
+                         familyExists(familyId) &&
+                         familyDoc(familyId).data.parentDeviceStatus == 'ACTIVE' &&
+                         familyDoc(familyId).data.activeParentDeviceId == incoming().signerDeviceId &&
+                         familyDoc(familyId).data.parentPublicKeyBase64 == incoming().signerPublicKeyBase64 &&
+                         incoming().version > familyDoc(familyId).data.activePolicyVersion;
+
+        // Immutable once published
+        allow update, delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // 4. /families/{familyId}/children/{childDeviceId} — Enrolled Child Devices
+      // -----------------------------------------------------------------------
+      match /children/{childDeviceId} {
+        allow get: if isSignedIn() &&
+                      isValidId(familyId) &&
+                      isValidId(childDeviceId) &&
+                      (request.auth.uid == existing().parentUid || request.auth.uid == existing().childUid);
+
+        allow list: if isSignedIn() &&
+                       (request.auth.uid == existing().parentUid || request.auth.uid == existing().childUid);
+
+        // Only parent with an ACTIVE parent device can enroll a child device
+        allow create: if hasVerifiedEmail() &&
+                         isValidId(familyId) &&
+                         isValidId(childDeviceId) &&
+                         request.auth.uid == familyId &&
+                         isValidChildDevice(incoming(), familyId, childDeviceId) &&
+                         incoming().status == 'ACTIVE' &&
+                         familyExists(familyId) &&
+                         familyDoc(familyId).data.parentDeviceStatus == 'ACTIVE';
+
+        allow update: if isSignedIn() &&
+                         isValidId(familyId) &&
+                         isValidId(childDeviceId) &&
+                         isValidChildDevice(incoming(), familyId, childDeviceId) &&
+                         incoming().familyId == existing().familyId &&
+                         incoming().parentUid == existing().parentUid &&
+                         incoming().childUid == existing().childUid &&
+                         incoming().childDeviceId == existing().childDeviceId &&
+                         incoming().pairingCodeHash == existing().pairingCodeHash &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Tier 1: Parent updates status or profile label
+                           (
+                             hasVerifiedEmail() &&
+                             request.auth.uid == existing().parentUid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'status', 'profileLabel', 'updatedAt'
+                             ])
+                           ) ||
+                           // Tier 2: Active child reports synced policy version heartbeat (monotonic anti-rollback)
+                           (
+                             request.auth.uid == existing().childUid &&
+                             existing().status == 'ACTIVE' &&
+                             incoming().appliedPolicyVersion >= existing().appliedPolicyVersion &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'appliedPolicyVersion', 'lastSyncedEpochMs', 'updatedAt'
+                             ])
+                           )
+                         );
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // 5. /families/{familyId}/approvals/{requestId} — Sensitive Action Approvals
+      // -----------------------------------------------------------------------
+      match /approvals/{requestId} {
+        allow get: if isSignedIn() &&
+                      isValidId(familyId) &&
+                      isValidId(requestId) &&
+                      (request.auth.uid == familyId || request.auth.uid in existing().memberUids);
+
+        allow list: if isSignedIn() &&
+                       (request.auth.uid == familyId || request.auth.uid in existing().memberUids);
+
+        // Must start strictly PENDING with zero decision signature fields
+        allow create: if isSignedIn() &&
+                         isValidId(familyId) &&
+                         isValidId(requestId) &&
+                         isValidApprovalRequest(incoming(), familyId) &&
+                         incoming().status == 'PENDING' &&
+                         !('decisionSignatureBase64' in incoming()) &&
+                         !('decisionSignerDeviceId' in incoming()) &&
+                         !('decisionExpiresAtEpochMs' in incoming()) &&
+                         !('decidedAtEpochMs' in incoming()) &&
+                         !('consumedAtEpochMs' in incoming()) &&
+                         (request.auth.uid == familyId || request.auth.uid == incoming().childUid) &&
+                         familyExists(familyId) &&
+                         request.auth.uid in familyDoc(familyId).data.memberUids;
+
+        // Terminal states (REJECTED, EXPIRED, CONSUMED) are locked forever
+        allow update: if isSignedIn() &&
+                         isValidId(familyId) &&
+                         isValidId(requestId) &&
+                         isValidApprovalRequest(incoming(), familyId) &&
+                         !(existing().status in ['REJECTED', 'EXPIRED', 'CONSUMED']) &&
+                         incoming().familyId == existing().familyId &&
+                         incoming().parentUid == existing().parentUid &&
+                         incoming().childUid == existing().childUid &&
+                         incoming().childDeviceId == existing().childDeviceId &&
+                         incoming().operationType == existing().operationType &&
+                         incoming().operationTitle == existing().operationTitle &&
+                         incoming().destination == existing().destination &&
+                         incoming().affectedResources == existing().affectedResources &&
+                         incoming().consequences == existing().consequences &&
+                         incoming().payloadSha256 == existing().payloadSha256 &&
+                         incoming().challengeNonce == existing().challengeNonce &&
+                         incoming().challengeExpiresAtEpochMs == existing().challengeExpiresAtEpochMs &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Tier 1: Parent approves or rejects PENDING request with signed decision
+                           (
+                             hasVerifiedEmail() &&
+                             request.auth.uid == existing().parentUid &&
+                             existing().status == 'PENDING' &&
+                             incoming().status in ['APPROVED', 'REJECTED'] &&
+                             ('decisionSignatureBase64' in incoming()) &&
+                             ('decisionSignerDeviceId' in incoming()) &&
+                             ('decidedAtEpochMs' in incoming()) &&
+                             (incoming().status != 'APPROVED' || ('decisionExpiresAtEpochMs' in incoming())) &&
+                             familyExists(familyId) &&
+                             familyDoc(familyId).data.parentDeviceStatus == 'ACTIVE' &&
+                             familyDoc(familyId).data.activeParentDeviceId == incoming().decisionSignerDeviceId &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'status', 'decisionSignatureBase64', 'decisionSignerDeviceId',
+                               'decisionExpiresAtEpochMs', 'decidedAtEpochMs', 'updatedAt'
+                             ])
+                           ) ||
+                           // Tier 2: Consume single-use APPROVED token (prevents replay)
+                           (
+                             request.auth.uid in existing().memberUids &&
+                             existing().status == 'APPROVED' &&
+                             incoming().status == 'CONSUMED' &&
+                             ('consumedAtEpochMs' in incoming()) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'status', 'consumedAtEpochMs', 'updatedAt'
+                             ])
+                           ) ||
+                           // Tier 3: Expire stale PENDING or APPROVED request
+                           (
+                             request.auth.uid in existing().memberUids &&
+                             existing().status in ['PENDING', 'APPROVED'] &&
+                             incoming().status == 'EXPIRED' &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'status', 'updatedAt'
+                             ])
+                           )
+                         );
+
+        allow delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // 6. /families/{familyId}/auditLogs/{logId} — Append-Only Audit Log
+      // -----------------------------------------------------------------------
+      match /auditLogs/{logId} {
+        // Parent views full family security audit log
+        allow get: if isSignedIn() &&
+                      isValidId(familyId) &&
+                      isValidId(logId) &&
+                      request.auth.uid == existing().parentUid;
+
+        allow list: if isSignedIn() &&
+                       request.auth.uid == existing().parentUid;
+
+        allow create: if isSignedIn() &&
+                         isValidId(familyId) &&
+                         isValidId(logId) &&
+                         isValidAuditLog(incoming(), familyId) &&
+                         incoming().actorUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         (incoming().actorRole != 'PARENT' || request.auth.uid == familyId) &&
+                         familyExists(familyId) &&
+                         request.auth.uid in familyDoc(familyId).data.memberUids;
+
+        // Strictly append-only
+        allow update, delete: if false;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. /pairingCodes/{codeHash} — Single-Use Short-Lived Pairing Tickets
+    // -------------------------------------------------------------------------
+    match /pairingCodes/{codeHash} {
+      // No PII is stored here; knowing the exact SHA-256 of the short-lived random code allows lookup
+      allow get: if isSignedIn() && isSha256Hex(codeHash);
+
+      // Listing is strictly restricted to the owning parent
+      allow list: if isSignedIn() && existing().parentUid == request.auth.uid;
+
+      allow create: if hasVerifiedEmail() &&
+                       isSha256Hex(codeHash) &&
+                       isValidPairingCode(incoming()) &&
+                       incoming().parentUid == request.auth.uid &&
+                       incoming().status == 'OPEN' &&
+                       !('childUid' in incoming()) &&
+                       familyExists(incoming().familyId) &&
+                       familyDoc(incoming().familyId).data.parentDeviceStatus == 'ACTIVE' &&
+                       familyDoc(incoming().familyId).data.activeParentDeviceId == incoming().parentDeviceId;
+
+      allow update: if isSignedIn() &&
+                       isSha256Hex(codeHash) &&
+                       isValidPairingCode(incoming()) &&
+                       !(existing().status in ['APPROVED', 'REJECTED', 'EXPIRED']) &&
+                       incoming().familyId == existing().familyId &&
+                       incoming().parentUid == existing().parentUid &&
+                       incoming().parentDeviceId == existing().parentDeviceId &&
+                       incoming().parentPublicKeyBase64 == existing().parentPublicKeyBase64 &&
+                       incoming().nonce == existing().nonce &&
+                       incoming().signatureBase64 == existing().signatureBase64 &&
+                       incoming().expiresAtEpochMs == existing().expiresAtEpochMs &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Child claims an OPEN ticket (cannot self-approve!)
+                         (
+                           existing().status == 'OPEN' &&
+                           incoming().status == 'CLAIMED' &&
+                           incoming().childUid == request.auth.uid &&
+                           ('childDeviceId' in incoming()) &&
+                           ('childDeviceName' in incoming()) &&
+                           ('childProfileLabel' in incoming()) &&
+                           incoming().childDeviceId != existing().parentDeviceId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'childUid', 'childDeviceId',
+                             'childDeviceName', 'childProfileLabel', 'updatedAt'
+                           ])
+                         ) ||
+                         // Parent approves or rejects a CLAIMED ticket (or expires OPEN/CLAIMED)
+                         (
+                           hasVerifiedEmail() &&
+                           request.auth.uid == existing().parentUid &&
+                           (
+                             (existing().status == 'CLAIMED' && incoming().status in ['APPROVED', 'REJECTED', 'EXPIRED']) ||
+                             (existing().status == 'OPEN' && incoming().status == 'EXPIRED')
+                           ) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. /childMemberships/{childUid} — Parent-Written Child Discovery Record
+    // -------------------------------------------------------------------------
+    match /childMemberships/{childUid} {
+      allow get: if isSignedIn() &&
+                    isValidId(childUid) &&
+                    (request.auth.uid == childUid || request.auth.uid == existing().parentUid);
+
+      allow list: if false;
+
+      // Only the parent may create/update a child's membership pointer
+      allow create: if hasVerifiedEmail() &&
+                       isValidId(childUid) &&
+                       isValidChildMembership(incoming(), childUid) &&
+                       incoming().parentUid == request.auth.uid &&
+                       incoming().status == 'ACTIVE' &&
+                       familyExists(incoming().familyId) &&
+                       familyDoc(incoming().familyId).data.parentDeviceStatus == 'ACTIVE';
+
+      allow update: if hasVerifiedEmail() &&
+                       isValidId(childUid) &&
+                       isValidChildMembership(incoming(), childUid) &&
+                       request.auth.uid == existing().parentUid &&
+                       incoming().childUid == existing().childUid &&
+                       incoming().familyId == existing().familyId &&
+                       incoming().parentUid == existing().parentUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'childDeviceId', 'parentPublicKeyBase64', 'updatedAt'
+                       ]);
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. /userAccounts/{uid} — Admin-Gated User Approval Directory
+    // -------------------------------------------------------------------------
+    match /userAccounts/{uid} {
+      allow get: if isAppAdmin() ||
+                    (hasVerifiedEmail() && isValidId(uid) && request.auth.uid == uid);
+
+      allow list: if isAppAdmin();
+
+      allow create: if hasVerifiedEmail() &&
+                       isValidId(uid) &&
+                       request.auth.uid == uid &&
+                       isValidUserAccount(incoming(), uid) &&
+                       incoming().emailLower == request.auth.token.email.lower() &&
+                       (
+                         (
+                           isAppAdmin() &&
+                           incoming().status == 'APPROVED' &&
+                           incoming().role == 'ADMIN' &&
+                           incoming().imagePlan == 'FREE' &&
+                           incoming().dailyImageLimit == 20 &&
+                           incoming().imageGenerationEnabled == true
+                         ) ||
+                         (
+                           !isAppAdmin() &&
+                           incoming().status == 'PENDING' &&
+                           incoming().role == 'USER' &&
+                           incoming().imagePlan == 'FREE' &&
+                           incoming().dailyImageLimit == 20 &&
+                           incoming().imageGenerationEnabled == true &&
+                           !('statusNote' in incoming()) &&
+                           !('reviewedByEmail' in incoming()) &&
+                           !('reviewedAt' in incoming())
+                         )
+                       );
+
+      allow update: if isValidId(uid) &&
+                       isValidUserAccount(incoming(), uid) &&
+                       incoming().uid == existing().uid &&
+                       incoming().email == existing().email &&
+                       incoming().emailLower == existing().emailLower &&
+                       incoming().role == existing().role &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Self heartbeat / displayName refresh — cannot alter status or role
+                         (
+                           hasVerifiedEmail() &&
+                           request.auth.uid == uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'displayName', 'lastSignInAt', 'updatedAt'
+                           ])
+                         ) ||
+                         // Verified admin moderating another non-admin user account
+                         (
+                           isAppAdmin() &&
+                           request.auth.uid != uid &&
+                           existing().role != 'ADMIN' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'statusNote', 'reviewedByEmail', 'reviewedAt', 'updatedAt'
+                           ]) &&
+                           'reviewedByEmail' in incoming() &&
+                           incoming().reviewedByEmail == request.auth.token.email.lower() &&
+                           'reviewedAt' in incoming()
+                         ) ||
+                         // Admin-controlled Cloudflare image plan and access switch
+                         (
+                           isAppAdmin() &&
+                           request.auth.uid != uid &&
+                           existing().role != 'ADMIN' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'imagePlan', 'dailyImageLimit', 'imageGenerationEnabled', 'updatedAt'
+                           ]) &&
+                           ( !('imagePlan' in incoming()) || incoming().imagePlan in ['FREE', 'PRO', 'MAX'] ) &&
+                           ( !('dailyImageLimit' in incoming()) || incoming().dailyImageLimit in [20, 20, 45] ) &&
+                           ( !('imageGenerationEnabled' in incoming()) || incoming().imageGenerationEnabled is bool ) &&
+                           // A changed plan or limit must stay a consistent pair
+                           (
+                             !incoming().diff(existing()).affectedKeys().hasAny(['imagePlan', 'dailyImageLimit']) ||
+                             (incoming().imagePlan in ['FREE', 'PRO'] && incoming().dailyImageLimit == 20) ||
+                             (incoming().imagePlan == 'MAX' && incoming().dailyImageLimit == 45)
+                           )
+                         )
+                       );
+
+      allow delete: if isValidId(uid) &&
+                       existing().role != 'ADMIN' &&
+                       (
+                         // Restricted accounts cannot self-delete and re-register to reset admin-set fields
+                         (
+                           hasVerifiedEmail() &&
+                           request.auth.uid == uid &&
+                           existing().status in ['PENDING', 'APPROVED'] &&
+                           existing().get('imageGenerationEnabled', true) == true
+                         ) ||
+                         (isAppAdmin() && request.auth.uid != uid)
+                       );
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. /admins/{uid} — Server-Provisioned Admin Allowlist (Read-Own Only)
+    // -------------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if hasVerifiedEmail() &&
+                    isValidId(uid) &&
+                    (request.auth.uid == uid || isAppAdmin());
+
+      allow list: if isAdminClaim();
+
+      // Must only be provisioned via Firebase Admin SDK / Cloud Functions / Console
+      allow create, update, delete: if false;
+    }
+  }
+}

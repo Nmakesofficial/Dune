@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Dune" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/dune_sand</item>
+        <item name="android:windowSplashScreenBackground">@color/dune_sand</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/dune_sand</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_camel</item>
+        <item name="android:windowSplashScreenBrandingImage">@drawable/splash_branding_nmakes</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

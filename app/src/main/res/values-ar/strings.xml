@@ -1,0 +1,265 @@
+<resources>
+    <string name="app_name">Dune</string>
+    <string name="hero_subtitle_ghost">مؤقتة · تُمسح فور مغادرتك</string>
+    <string name="input_placeholder">اسأل عن أي شيء</string>
+    <string name="cd_brand_logo">شعار Dune</string>
+    <string name="cd_next_verse">عرض عبارة أخرى</string>
+    <string name="theme_section_title">المظهر</string>
+    <string name="theme_dark">داكن</string>
+    <string name="theme_light">فاتح</string>
+    <string name="theme_system">تلقائي</string>
+    <string name="language_section_title">اللغة</string>
+    <string name="language_english">English</string>
+    <string name="language_arabic">العربية</string>
+
+    <string-array name="hero_verses_dark">
+        <item>حديث تحت القمر؟</item>
+        <item>أفكار هادئة، وبدايات مشرقة.</item>
+        <item>تحت نجوم هادئة، اسأل ما تشاء.</item>
+        <item>إلى أين يأخذك ذهنك الليلة؟</item>
+        <item>كثبان صمت، وشرارات فكر.</item>
+        <item>كل رحلة تبدأ بسطر واحد.</item>
+        <item>ليل ساكن وأفق مفتوح.</item>
+        <item>فيمَ نبحر اليوم؟</item>
+        <item>اكتب الكلمة الأولى.</item>
+        <item>مساحة هادئة لأفكار جريئة.</item>
+    </string-array>
+
+    <string-array name="hero_verses_light">
+        <item>حديث تحت الشمس؟</item>
+        <item>سماء صافية، وأفكار متجددة.</item>
+        <item>فوق رمال دافئة، اسأل ما تشاء.</item>
+        <item>ماذا سنبني اليوم؟</item>
+        <item>ذهن صافٍ وأفق مفتوح.</item>
+        <item>كل رحلة تبدأ بسطر واحد.</item>
+        <item>ضوء ذهبي لتفكير أوضح.</item>
+        <item>حوّل خاطرتك إلى كلمات.</item>
+    </string-array>
+
+    <string-array name="hero_verses_ghost">
+        <item>كلمات كُتبت على الرمل.</item>
+        <item>لحظة هنا، ثم تذروها الريح.</item>
+        <item>تحدث بحرية — لا شيء يُحفظ.</item>
+        <item>محادثة شبحية</item>
+    </string-array>
+
+    <string name="cd_ghost_mode">تبديل وضع المحادثة الشبحية</string>
+    <string name="cd_open_menu">فتح القائمة</string>
+    <string name="cd_close_menu">إغلاق القائمة</string>
+    <string name="cd_mic_dictation">الإملاء الصوتي</string>
+    <string name="cd_mic_stop">إيقاف الاستماع</string>
+    <string name="cd_attach_menu">إرفاق ملف أو اختيار بداية</string>
+    <string name="cd_toggle_thinking">تبديل وضع التفكير</string>
+    <string name="thinking_label">تفكير</string>
+    <string name="cd_send_message">إرسال الرسالة</string>
+    <string name="cd_remove_attachment">إزالة الصورة المرفقة</string>
+    <string name="cd_attached_image">صورة مرفقة</string>
+    <string name="cd_copy_message">نسخ الرسالة</string>
+    <string name="cd_share_message">مشاركة أو دمج المحادثة</string>
+    <string name="cd_speak_message">قراءة الرسالة صوتياً</string>
+    <string name="cd_stop_speaking">إيقاف القراءة الصوتية</string>
+    <string name="cd_thumbs_up">رد مفيد</string>
+    <string name="cd_thumbs_down">رد غير مفيد</string>
+    <string name="cd_toggle_reply_expand">طي أو توسيع الرد</string>
+    <string name="cd_delete_chat">حذف المحادثة</string>
+    <string name="cd_close_preview">إغلاق معاينة الصورة</string>
+    <string name="cd_search_chats">البحث في المحادثات</string>
+    <string name="cd_clear_search">مسح البحث</string>
+    <string name="cd_new_chat">محادثة جديدة</string>
+
+    <string name="reply_header_default">ملاحظة Dune</string>
+    <string name="reply_header_thinking">Dune، تفكير عميق</string>
+
+    <string name="quick_settings_title">الإعدادات</string>
+    <string name="open_voice_mode_title">الوضع الصوتي</string>
+    <string name="open_voice_mode_subtitle">محادثة صوتية بملء الشاشة مع موجات حيّة</string>
+    <string name="ghost_mode_toggle_label">محادثة شبحية (مؤقتة)</string>
+
+    <string name="ghost_badge_active">وضع شبحي</string>
+    <string name="search_chats_hint">ابحث في المحادثات</string>
+    <string name="search_no_results">لا توجد محادثات تطابق بحثك.</string>
+    <string name="recent_chats_empty">لا توجد محادثات بعد.\nابدأ الكتابة لتظهر هنا.</string>
+    <string name="nav_settings">الإعدادات</string>
+    <string name="nav_account">الحساب</string>
+    <string name="nav_artifacts">الأعمال</string>
+
+    <string name="account_title">الحساب</string>
+    <string name="account_guest_name">جلسة محلية</string>
+    <string name="account_guest_status">معاينة دون اتصال · لا يوجد حساب مرتبط</string>
+    <string name="account_privacy_body">تبقى محادثاتك في ذاكرة الجهاز خلال الجلسة الحالية فقط. الذكاء الاصطناعي المباشر والمزامنة السحابية متوقفان حالياً.</string>
+    <string name="account_session_stats_one">محادثة واحدة نشطة</string>
+    <string name="account_session_stats_many">%1$d محادثات نشطة</string>
+    <string name="account_clear_all">مسح محادثات الجلسة</string>
+    <string name="account_cleared_feedback">تم مسح محادثات الجلسة</string>
+
+    <string name="artifacts_title">الأعمال</string>
+    <string name="artifacts_subtitle">مساحات العمل والأدوات</string>
+    <string name="artifacts_empty_detail">لا يوجد شيء محفوظ في %1$s بعد. ابدأ محادثة لإعداد أول عنصر.</string>
+    <string name="artifacts_start_chat">ابدأ في المحادثة</string>
+    <string name="artifact_office">المكتب</string>
+    <string name="artifact_office_desc">مساحات Docs و Sheets و Slides</string>
+    <string name="artifact_office_prompt">أنشئ مستند تقرير تنفيذي منسق</string>
+    <string name="artifact_automation">الأتمتة</string>
+    <string name="artifact_automation_desc">سير عمل متكرر ومشغّلات تلقائية</string>
+    <string name="artifact_automation_prompt">ساعدني في تصميم سير أتمتة يومي بسيط</string>
+    <string name="artifact_3d_design">تصميم 3D</string>
+    <string name="artifact_3d_design_desc">تصورات ثلاثية الأبعاد ومجسمات ومشاهد</string>
+    <string name="artifact_3d_design_prompt">ارسم تصوراً لمشهد منتج ثلاثي الأبعاد بأسلوب بسيط</string>
+    <string name="artifact_library">المكتبة</string>
+    <string name="artifact_library_desc">ملاحظات محفوظة ومقتطفات ومراجع</string>
+    <string name="artifact_library_prompt">أنشئ قالب ملاحظة منظّم لمكتبتي</string>
+    <string name="artifact_framework">أطر العمل</string>
+    <string name="artifact_framework_desc">مخططات منهجية ونماذج تفكير</string>
+    <string name="artifact_framework_prompt">لخّص لي إطاراً واضحاً لاتخاذ القرار</string>
+    <string name="artifact_projects">المشاريع</string>
+    <string name="artifact_projects_desc">مساحات مركّزة ومراحل تنفيذ</string>
+    <string name="artifact_projects_prompt">ساعدني في تقسيم مشروع جديد إلى مراحل</string>
+    <string name="artifact_connectors">الموصّلات</string>
+    <string name="artifact_connectors_desc">ربط الأدوات الخارجية والتكاملات</string>
+    <string name="artifact_connectors_prompt">اقترح طرقاً عملية لربط التقويم بالملاحظات</string>
+    <string name="artifact_mergers">الدمج</string>
+    <string name="artifact_mergers_desc">توحيد المستندات والفروع والملخصات</string>
+    <string name="artifact_mergers_prompt">ساعدني في دمج مجموعتين من ملاحظات اجتماع</string>
+
+    <string name="pref_auto_read">قراءة الردود في الوضع الصوتي</string>
+    <string name="pref_auto_send">إرسال تلقائي بعد الإملاء</string>
+    <string name="preview_mode_title">وضع المعاينة المحلية</string>
+    <string name="preview_mode_body">ردود الذكاء الاصطناعي متوقفة حالياً.</string>
+    <string name="copied_feedback">تم النسخ إلى الحافظة</string>
+    <string name="listening_hint">جارٍ الاستماع…</string>
+    <string name="tap_to_stop">اضغط للإيقاف</string>
+    <string name="cancel">إلغاء</string>
+    <string name="close">إغلاق</string>
+
+
+    <string name="voice_title">الوضع الصوتي</string>
+    <string name="voice_idle_prompt">اضغط على الدائرة لبدء التحدث</string>
+    <string name="voice_listening_prompt">أستمع إليك…</string>
+    <string name="voice_speaking_prompt">جارٍ قراءة الرد…</string>
+    <string name="voice_permission_needed">مطلوب إذن الميكروفون للإدخال الصوتي.</string>
+    <string name="voice_unavailable">التعرّف على الصوت غير متاح على هذا الجهاز.</string>
+    <string name="voice_error_no_match">لم ألتقط الصوت، اضغط للمحاولة مجدداً.</string>
+    <string name="voice_grant_permission">السماح بالميكروفون</string>
+
+    <string name="reply_preview_footnote">Local reply · AI requires Firebase</string>
+    <string name="reply_preview_footnote_ar">رد محلي · يتطلب الذكاء الاصطناعي تفعيل Firebase</string>
+    <string name="reply_header_default_ar">ملاحظة Dune</string>
+    <string name="reply_header_thinking_ar">Dune، تفكير عميق</string>
+
+    <!-- Reply modes & Markdown -->
+    <string name="mode_science">بحث علمي</string>
+    <string name="mode_paper">ورقة</string>
+    <string name="placeholder_science">ابحث عن عيّنة أو موضوع علمي…</string>
+    <string name="placeholder_paper">اكتب قصة أو فصلاً أو ورقة…</string>
+    <string name="code_copy">نسخ</string>
+    <string name="code_copied">تم النسخ</string>
+    <string name="cd_open_as_paper">فتح في محرر الورقة</string>
+
+    <!-- Group Project -->
+
+    <!-- Scientific Paper / Specimen Search -->
+    <string name="science_tap_pin_hint">اضغط على النقاط 01–04 لاستعراض التفاصيل</string>
+    <string name="science_expand">عرض الورقة كاملة</string>
+    <string name="science_open_source">فتح المصدر</string>
+    <string name="science_live_badge">بحث ويكيبيديا مباشر</string>
+    <string name="science_offline_badge">معاينة عيّنة دون اتصال · اتصل بالإنترنت للبحث المباشر</string>
+    <string name="science_references_title">المراجع</string>
+    <string name="science_diagram_caption">رسم تخطيطي متجه للعيّنة (عند عدم الاتصال)</string>
+    <string name="cd_share_paper">مشاركة</string>
+    <string name="cd_expand_paper">فتح بملء الشاشة</string>
+
+    <!-- Story / Book / Editable Paper Reader -->
+    <string name="paper_words_count">%1$d كلمة</string>
+    <string name="paper_play">تشغيل</string>
+    <string name="paper_pause">إيقاف</string>
+    <string name="paper_edit">تعديل</string>
+    <string name="paper_done">تم</string>
+    <string name="paper_open">فتح الورقة</string>
+    <string name="paper_share">مشاركة</string>
+    <string name="paper_copy">نسخ</string>
+    <string name="paper_add_paragraph">إضافة فقرة</string>
+    <string name="paper_title_hint">ورقة بلا عنوان</string>
+    <string name="paper_paragraph_hint">اكتب فقرة…</string>
+    <string name="cd_back">رجوع</string>
+    <string name="cd_delete_paragraph">حذف الفقرة</string>
+    <string name="cd_edit_paper">تبديل وضع التعديل</string>
+
+    <!-- Composer More Menu & Connectors -->
+    <string name="cd_composer_more">مزيد من الخيارات</string>
+    <string name="composer_add_photos_files">إضافة صور وملفات</string>
+    <string name="composer_agent_mode">وضع الوكيل</string>
+    <string name="composer_use_connectors">استخدام الروابط</string>
+    <string name="composer_deep_research">بحث عميق</string>
+    <string name="composer_create_image">إنشاء صورة</string>
+    <string name="composer_more">المزيد</string>
+    <string name="composer_paper_writer">قصة وورقة</string>
+    <string name="composer_voice_mode">الوضع الصوتي</string>
+    <string name="composer_app_settings">إعدادات التطبيق</string>
+    <string name="placeholder_agent_mode">أعطِ الوكيل مهمة…</string>
+    <string name="placeholder_image_mode">صِف الصورة التي تريدها…</string>
+
+    <string name="connectors_title">الروابط</string>
+    <string name="connectors_connected_count">%1$d متصل</string>
+    <string name="connectors_none_connected">لا يوجد رابط نشط في هذه المحادثة</string>
+    <string name="connectors_toggle_all_off">فصل الكل</string>
+    <string name="connectors_toggle_all_on">تفعيل الكل</string>
+    <string name="connectors_scope_notice">تنطبق الخيارات على هذه المحادثة فقط</string>
+    <string name="cd_active_connectors">الروابط النشطة (%1$d). اضغط للإدارة.</string>
+    <string name="connector_firebase_name">Firebase</string>
+    <string name="connector_firebase_desc">Firestore والمصادقة</string>
+    <string name="connector_sheets_name">جداول Google</string>
+    <string name="connector_sheets_desc">الجداول والبيانات</string>
+    <string name="connector_maps_name">خرائط Google</string>
+    <string name="connector_maps_desc">الأماكن والمسارات</string>
+    <string name="connector_drive_name">Google Drive</string>
+    <string name="connector_drive_desc">مساحة العمل السحابية وملفات .ipynb</string>
+    <string name="connector_colab_mcp_name">Google Colab MCP</string>
+    <string name="connector_colab_mcp_desc">تشغيل Python والذكاء الاصطناعي سحابياً</string>
+    <string name="connector_github_name">GitHub</string>
+    <string name="connector_github_desc">المستودعات والمشاريع</string>
+    <string name="connector_notion_name">Notion</string>
+    <string name="connector_notion_desc">الملاحظات والموسوعة</string>
+    <string name="workspace_oauth_connected">Google Drive وColab متصلان</string>
+    <string name="workspace_oauth_connect">ربط حساب Google</string>
+
+    <!-- Login & Sign Up Screen -->
+    <string name="login_brand_title">DUNE</string>
+    <string name="login_tagline">استكشف الرمال</string>
+    <string name="login_welcome">مرحباً بك</string>
+    <string name="login_subtitle">سجّل الدخول للمتابعة</string>
+    <string name="login_signup_welcome">إنشاء حساب</string>
+    <string name="login_signup_subtitle">انضم إلى Dune للبدء</string>
+    <string name="login_name_hint">الاسم الكامل</string>
+    <string name="login_email_hint">البريد الإلكتروني</string>
+    <string name="login_or_divider">أو</string>
+    <string name="login_continue_google">المتابعة عبر Google</string>
+    <string name="login_continue_email">تسجيل الدخول بالبريد الإلكتروني</string>
+    <string name="login_signup_email">إنشاء حساب بالبريد الإلكتروني</string>
+    <string name="login_legal_prefix">بتسجيل الدخول فإنك توافق على</string>
+    <string name="login_terms">شروط الخدمة</string>
+    <string name="login_privacy">سياسة الخصوصية</string>
+    <string name="login_no_account">ليس لديك حساب؟</string>
+    <string name="login_sign_up_cta">إنشاء حساب</string>
+    <string name="login_have_account">لديك حساب بالفعل؟</string>
+    <string name="login_sign_in_cta">تسجيل الدخول</string>
+    <string name="login_error_invalid_email">يرجى إدخال بريد إلكتروني صحيح.</string>
+    <string name="login_password_hint">كلمة المرور</string>
+    <string name="login_show_password">إظهار كلمة المرور</string>
+    <string name="login_hide_password">إخفاء كلمة المرور</string>
+    <string name="login_forgot_password">نسيت كلمة المرور؟</string>
+    <string name="login_busy">يرجى الانتظار…</string>
+    <string name="login_reset_sent">إن كان هناك حساب بهذا البريد، فقد أُرسل رابط إعادة تعيين كلمة المرور.</string>
+    <string name="login_error_password_required">أدخل كلمة المرور.</string>
+    <string name="login_error_password_short">يجب ألا تقل كلمة المرور عن %1$d أحرف.</string>
+    <string name="login_error_weak_password">كلمة المرور ضعيفة. استخدم 8 أحرف على الأقل تضم حروفاً وأرقاماً.</string>
+    <string name="login_error_email_in_use">يوجد حساب بهذا البريد بالفعل. جرّب تسجيل الدخول.</string>
+    <string name="login_error_wrong_credentials">البريد الإلكتروني أو كلمة المرور غير صحيحة.</string>
+    <string name="login_error_user_disabled">هذا الحساب معطّل.</string>
+    <string name="login_error_too_many_requests">محاولات كثيرة. حاول مجدداً لاحقاً.</string>
+    <string name="login_error_network">لا يوجد اتصال. تحقق من الإنترنت وحاول مجدداً.</string>
+    <string name="login_error_unknown">حدث خطأ ما. حاول مرة أخرى.</string>
+    <string name="cd_login_background">كثبان صحراوية وجبال صخرية مع رحّالة وجمل</string>
+    <string name="cd_google_logo">شعار Google</string>
+    <string name="login_terms_body">باستخدام تطبيق Dune، فإنك توافق على استخدامه بمسؤولية في المهام الشخصية والمهنية المشروعة. تبقى المحادثات والمسودات المحلية على جهازك ما لم تقم بتصديرها أو مشاركتها بنفسك.</string>
+    <string name="login_privacy_body">يحفظ Dune تفضيلاتك ومسوداتك المحلية على جهازك عبر Android DataStore، ويستخدم Firebase Authentication وCloud Firestore وFirebase AI Logic وApp Check عند تسجيل الدخول عبر Google أو استخدام ميزات الذكاء الاصطناعي السحابية. يمكنك حذف حسابك وبياناتك المحلية في أي وقت من صفحة الحساب.</string>
+</resources>

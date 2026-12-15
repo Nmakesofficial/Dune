@@ -1,0 +1,265 @@
+<resources>
+    <string name="app_name">Dune</string>
+    <string name="hero_subtitle_ghost">Temporary · clears when you leave</string>
+    <string name="input_placeholder">Ask anything</string>
+    <string name="cd_brand_logo">Dune camel emblem</string>
+    <string name="cd_next_verse">Show another prompt line</string>
+    <string name="theme_section_title">Appearance</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_system">Auto</string>
+    <string name="language_section_title">Language</string>
+    <string name="language_english">English</string>
+    <string name="language_arabic">العربية</string>
+
+    <string-array name="hero_verses_dark">
+        <item>Dune chat?</item>
+        <item>Quiet thoughts, bright ideas.</item>
+        <item>Under calm stars, ask away.</item>
+        <item>Where does your mind drift tonight?</item>
+        <item>Dunes of silence, sparks of thought.</item>
+        <item>Every journey begins with a line.</item>
+        <item>Still night, open horizon.</item>
+        <item>What shall we wander into?</item>
+        <item>Write the first word.</item>
+        <item>A quiet space for bold ideas.</item>
+    </string-array>
+
+    <string-array name="hero_verses_light">
+        <item>Sunlit chat?</item>
+        <item>Clear skies, fresh ideas.</item>
+        <item>Across warm sands, ask away.</item>
+        <item>What shall we build today?</item>
+        <item>Quiet mind, open horizon.</item>
+        <item>Every journey begins with a line.</item>
+        <item>Golden light for clear thinking.</item>
+        <item>Sketch a thought into words.</item>
+    </string-array>
+
+    <string-array name="hero_verses_ghost">
+        <item>Words written in sand.</item>
+        <item>Here a moment, gone with the wind.</item>
+        <item>Speak softly — nothing stays.</item>
+        <item>Ghost chat</item>
+    </string-array>
+
+    <string name="cd_ghost_mode">Toggle ghost chat mode</string>
+    <string name="cd_open_menu">Open menu</string>
+    <string name="cd_close_menu">Close menu</string>
+    <string name="cd_mic_dictation">Voice dictation</string>
+    <string name="cd_mic_stop">Stop listening</string>
+    <string name="cd_attach_menu">Attach file or choose starter</string>
+    <string name="cd_toggle_thinking">Toggle thinking mode</string>
+    <string name="thinking_label">Thinking</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_remove_attachment">Remove attached image</string>
+    <string name="cd_attached_image">Attached photo</string>
+    <string name="cd_copy_message">Copy message</string>
+    <string name="cd_share_message">Share or merge conversation</string>
+    <string name="cd_speak_message">Read message aloud</string>
+    <string name="cd_stop_speaking">Stop reading aloud</string>
+    <string name="cd_thumbs_up">Helpful reply</string>
+    <string name="cd_thumbs_down">Unhelpful reply</string>
+    <string name="cd_toggle_reply_expand">Toggle reply details</string>
+    <string name="cd_delete_chat">Delete chat</string>
+    <string name="cd_close_preview">Close image preview</string>
+    <string name="cd_search_chats">Search conversations</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_new_chat">New conversation</string>
+
+    <string name="reply_header_default">Dune note</string>
+    <string name="reply_header_thinking">Dune, deep thinking</string>
+
+    <string name="quick_settings_title">Settings</string>
+    <string name="open_voice_mode_title">Voice mode</string>
+    <string name="open_voice_mode_subtitle">Full-screen voice conversation with live waveform</string>
+    <string name="ghost_mode_toggle_label">Ghost chat (temporary)</string>
+
+    <string name="ghost_badge_active">Ghost mode</string>
+    <string name="search_chats_hint">Search conversations</string>
+    <string name="search_no_results">No conversations match your search.</string>
+    <string name="recent_chats_empty">No conversations yet.\nStart writing to see them here.</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_account">Account</string>
+    <string name="nav_artifacts">Artifacts</string>
+
+    <string name="account_title">Account</string>
+    <string name="account_guest_name">Local session</string>
+    <string name="account_guest_status">Offline preview · No account linked</string>
+    <string name="account_privacy_body">Your conversations stay in memory on this device for the current session only. Live AI and cloud sync are turned off right now.</string>
+    <string name="account_session_stats_one">1 active conversation</string>
+    <string name="account_session_stats_many">%1$d active conversations</string>
+    <string name="account_clear_all">Clear session chats</string>
+    <string name="account_cleared_feedback">Session chats cleared</string>
+
+    <string name="artifacts_title">Artifacts</string>
+    <string name="artifacts_subtitle">Workspace collections &amp; tools</string>
+    <string name="artifacts_empty_detail">Nothing saved in %1$s yet. Start a conversation to draft your first item.</string>
+    <string name="artifacts_start_chat">Draft in chat</string>
+    <string name="artifact_office">Office</string>
+    <string name="artifact_office_desc">Docs, Sheets, and Slides workspaces</string>
+    <string name="artifact_office_prompt">Create a clean executive report document</string>
+    <string name="artifact_automation">Automation</string>
+    <string name="artifact_automation_desc">Repeatable workflows and triggers</string>
+    <string name="artifact_automation_prompt">Help me design a simple daily automation workflow</string>
+    <string name="artifact_3d_design">3D Design</string>
+    <string name="artifact_3d_design_desc">Spatial concepts, meshes, and scenes</string>
+    <string name="artifact_3d_design_prompt">Outline a minimalist 3D product scene concept</string>
+    <string name="artifact_library">Library</string>
+    <string name="artifact_library_desc">Saved notes, snippets, and references</string>
+    <string name="artifact_library_prompt">Create a clean note template for my library</string>
+    <string name="artifact_framework">Framework</string>
+    <string name="artifact_framework_desc">Structured blueprints and mental models</string>
+    <string name="artifact_framework_prompt">Summarize a clear decision-making framework</string>
+    <string name="artifact_projects">Projects</string>
+    <string name="artifact_projects_desc">Focused workspaces and milestones</string>
+    <string name="artifact_projects_prompt">Help me break down a new project into milestones</string>
+    <string name="artifact_connectors">Connectors</string>
+    <string name="artifact_connectors_desc">External tool bridges and integrations</string>
+    <string name="artifact_connectors_prompt">List useful ways to connect my calendar and notes</string>
+    <string name="artifact_mergers">Mergers</string>
+    <string name="artifact_mergers_desc">Combined documents, branches, and synthesis</string>
+    <string name="artifact_mergers_prompt">Help me merge two sets of rough meeting notes</string>
+
+    <string name="pref_auto_read">Speak replies in Voice mode</string>
+    <string name="pref_auto_send">Auto-send after dictation</string>
+    <string name="preview_mode_title">Local preview mode</string>
+    <string name="preview_mode_body">AI replies are turned off right now.</string>
+    <string name="copied_feedback">Copied to clipboard</string>
+    <string name="listening_hint">Listening…</string>
+    <string name="tap_to_stop">Tap to stop</string>
+    <string name="cancel">Cancel</string>
+    <string name="close">Close</string>
+
+
+    <string name="voice_title">Voice mode</string>
+    <string name="voice_idle_prompt">Tap the orb to start speaking</string>
+    <string name="voice_listening_prompt">Listening to you…</string>
+    <string name="voice_speaking_prompt">Speaking reply…</string>
+    <string name="voice_permission_needed">Microphone permission is needed for voice input.</string>
+    <string name="voice_unavailable">Speech recognition is not available on this device.</string>
+    <string name="voice_error_no_match">Didn\'t catch that. Tap to try again.</string>
+    <string name="voice_grant_permission">Allow microphone</string>
+
+    <string name="reply_preview_footnote">Local reply · AI requires Firebase</string>
+    <string name="reply_preview_footnote_ar">رد محلي · يتطلب الذكاء الاصطناعي تفعيل Firebase</string>
+    <string name="reply_header_default_ar">ملاحظة Dune</string>
+    <string name="reply_header_thinking_ar">Dune، تفكير عميق</string>
+
+    <!-- Reply modes & Markdown -->
+    <string name="mode_science">Science</string>
+    <string name="mode_paper">Paper</string>
+    <string name="placeholder_science">Search a specimen, topic, or paper…</string>
+    <string name="placeholder_paper">Write a story, chapter, or note…</string>
+    <string name="code_copy">Copy</string>
+    <string name="code_copied">Copied</string>
+    <string name="cd_open_as_paper">Open in Paper editor</string>
+
+    <!-- Group Project -->
+
+    <!-- Scientific Paper / Specimen Search -->
+    <string name="science_tap_pin_hint">Tap pins 01–04 to inspect sections</string>
+    <string name="science_expand">Expand paper</string>
+    <string name="science_open_source">Open source</string>
+    <string name="science_live_badge">Live Wikipedia search · Preview formatting</string>
+    <string name="science_offline_badge">Offline specimen preview · Connect network for live search</string>
+    <string name="science_references_title">REFERENCES</string>
+    <string name="science_diagram_caption">Vector specimen schematic (offline fallback)</string>
+    <string name="cd_share_paper">Share</string>
+    <string name="cd_expand_paper">Open full screen</string>
+
+    <!-- Story / Book / Editable Paper Reader -->
+    <string name="paper_words_count">%1$d Words</string>
+    <string name="paper_play">Play</string>
+    <string name="paper_pause">Pause</string>
+    <string name="paper_edit">Edit</string>
+    <string name="paper_done">Done</string>
+    <string name="paper_open">Open paper</string>
+    <string name="paper_share">Share</string>
+    <string name="paper_copy">Copy</string>
+    <string name="paper_add_paragraph">Add paragraph</string>
+    <string name="paper_title_hint">Untitled paper</string>
+    <string name="paper_paragraph_hint">Write a paragraph…</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_delete_paragraph">Delete paragraph</string>
+    <string name="cd_edit_paper">Toggle edit mode</string>
+
+    <!-- Composer More Menu & Connectors -->
+    <string name="cd_composer_more">More controls</string>
+    <string name="composer_add_photos_files">Add photos &amp; files</string>
+    <string name="composer_agent_mode">Agent mode</string>
+    <string name="composer_use_connectors">Use connectors</string>
+    <string name="composer_deep_research">Deep research</string>
+    <string name="composer_create_image">Create image</string>
+    <string name="composer_more">More</string>
+    <string name="composer_paper_writer">Story &amp; paper</string>
+    <string name="composer_voice_mode">Voice mode</string>
+    <string name="composer_app_settings">App settings</string>
+    <string name="placeholder_agent_mode">Give the agent a task…</string>
+    <string name="placeholder_image_mode">Describe an image to draft…</string>
+
+    <string name="connectors_title">Connectors</string>
+    <string name="connectors_connected_count">%1$d connected</string>
+    <string name="connectors_none_connected">None connected in this chat</string>
+    <string name="connectors_toggle_all_off">Disconnect all</string>
+    <string name="connectors_toggle_all_on">Connect all</string>
+    <string name="connectors_scope_notice">Toggles apply only to this conversation</string>
+    <string name="cd_active_connectors">Active connectors (%1$d). Tap to manage.</string>
+    <string name="connector_firebase_name">Firebase</string>
+    <string name="connector_firebase_desc">Firestore, Auth &amp; hosting</string>
+    <string name="connector_sheets_name">Google Sheets</string>
+    <string name="connector_sheets_desc">Spreadsheets &amp; live tables</string>
+    <string name="connector_maps_name">Google Maps</string>
+    <string name="connector_maps_desc">Places, routes &amp; nearby</string>
+    <string name="connector_drive_name">Google Drive</string>
+    <string name="connector_drive_desc">Cloud workspace &amp; .ipynb sync</string>
+    <string name="connector_colab_mcp_name">Google Colab MCP</string>
+    <string name="connector_colab_mcp_desc">Cloud Python, AI &amp; GPU runtime</string>
+    <string name="connector_github_name">GitHub</string>
+    <string name="connector_github_desc">Repos, issues &amp; PRs</string>
+    <string name="connector_notion_name">Notion</string>
+    <string name="connector_notion_desc">Workspace wiki &amp; notes</string>
+    <string name="workspace_oauth_connected">Google Workspace connected</string>
+    <string name="workspace_oauth_connect">Connect Google</string>
+
+    <!-- Login & Sign Up Screen -->
+    <string name="login_brand_title">DUNE</string>
+    <string name="login_tagline">Explore the sands</string>
+    <string name="login_welcome">Welcome</string>
+    <string name="login_subtitle">Sign in to continue</string>
+    <string name="login_signup_welcome">Create account</string>
+    <string name="login_signup_subtitle">Join Dune to begin</string>
+    <string name="login_name_hint">Full name</string>
+    <string name="login_email_hint">Email address</string>
+    <string name="login_or_divider">OR</string>
+    <string name="login_continue_google">Continue with Google</string>
+    <string name="login_continue_email">Sign in with Email</string>
+    <string name="login_signup_email">Create account with Email</string>
+    <string name="login_legal_prefix">By signing in, you agree to our</string>
+    <string name="login_terms">Terms of Service</string>
+    <string name="login_privacy">Privacy Policy</string>
+    <string name="login_no_account">Don\'t have an account?</string>
+    <string name="login_sign_up_cta">Sign up</string>
+    <string name="login_have_account">Already have an account?</string>
+    <string name="login_sign_in_cta">Sign in</string>
+    <string name="login_error_invalid_email">Please enter a valid email address.</string>
+    <string name="login_password_hint">Password</string>
+    <string name="login_show_password">Show password</string>
+    <string name="login_hide_password">Hide password</string>
+    <string name="login_forgot_password">Forgot password?</string>
+    <string name="login_busy">Please wait…</string>
+    <string name="login_reset_sent">If an account exists for this email, a password reset link has been sent.</string>
+    <string name="login_error_password_required">Enter your password.</string>
+    <string name="login_error_password_short">Password must be at least %1$d characters.</string>
+    <string name="login_error_weak_password">This password is too weak. Use at least 8 characters with letters and numbers.</string>
+    <string name="login_error_email_in_use">An account with this email already exists. Try signing in.</string>
+    <string name="login_error_wrong_credentials">Incorrect email or password.</string>
+    <string name="login_error_user_disabled">This account has been disabled.</string>
+    <string name="login_error_too_many_requests">Too many attempts. Please try again later.</string>
+    <string name="login_error_network">No connection. Check your internet and try again.</string>
+    <string name="login_error_unknown">Something went wrong. Please try again.</string>
+    <string name="cd_login_background">Desert dunes and sandstone cliffs with traveler and camel</string>
+    <string name="cd_google_logo">Google logo</string>
+    <string name="login_terms_body">By using Dune, you agree to use the app responsibly for lawful personal and professional tasks. Local conversations and workspace drafts stay on your device unless you explicitly export or share them.</string>
+    <string name="login_privacy_body">Dune stores your preferences and local drafts on this device using Android DataStore, and uses Firebase Authentication, Cloud Firestore, Firebase AI Logic, and App Check when you sign in with Google or use cloud AI features. You can delete your account and local data anytime from the Account page.</string>
+</resources>

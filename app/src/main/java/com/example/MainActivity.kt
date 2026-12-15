@@ -1,0 +1,295 @@
+package com.example
+
+import android.graphics.Color as AndroidColor
+import android.os.Bundle
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.fragment.app.FragmentActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.AppAnalytics
+import com.example.data.SymphonyPrompt
+import com.example.security.AccountApprovalStatus
+import com.example.security.AccountDeletionOutcome
+import com.example.security.AdminViewModel
+import com.example.security.AuthenticatedUserInfo
+import com.example.security.CrashlyticsReporter
+import com.example.security.EmailAuthController
+import com.example.security.FirebaseAccountDeletionExecutor
+import com.example.security.FirebaseParentAuthProvider
+import com.example.security.GoogleSignInController
+import com.example.security.ParentSecurityViewModel
+import com.example.security.configureAppCheck
+import com.example.ui.components.AccountApprovalGateScreen
+import com.example.ui.screens.DuneChatScreen
+import com.example.ui.screens.DuneLoginScreen
+import com.example.ui.theme.DuneTheme
+import com.example.ui.theme.resolveIsDarkTheme
+import com.example.viewmodel.ChatViewModel
+import kotlinx.coroutines.launch
+
+class MainActivity : FragmentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
+        CrashlyticsReporter.configure(this)
+        AppAnalytics.init(this)
+        SymphonyPrompt.initialize()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        )
+        setContent {
+            val chatViewModel: ChatViewModel = viewModel()
+            val uiState by chatViewModel.uiState.collectAsStateWithLifecycle()
+            val isDark = resolveIsDarkTheme(uiState.preferences.themeMode)
+
+            // Firebase Auth is the single source of truth for "signed in"; there is no local session flag.
+            val authProvider = remember { FirebaseParentAuthProvider() }
+            val firebaseUser by authProvider.observeAuthUser()
+                .collectAsStateWithLifecycle(initialValue = authProvider.currentUser())
+            val isSignedIn = firebaseUser != null
+            val showLoginScreen = !isSignedIn
+            val useDarkStatusBar = isDark && !showLoginScreen
+            val useDarkNavBar = showLoginScreen || isDark
+            DisposableEffect(useDarkStatusBar, useDarkNavBar) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (useDarkStatusBar) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (useDarkNavBar) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
+                onDispose {}
+            }
+
+            DuneTheme(
+                themeMode = uiState.preferences.themeMode,
+                language = uiState.preferences.language,
+                englishFont = uiState.preferences.englishFont,
+                arabicFont = uiState.preferences.arabicFont,
+                fontScale = uiState.preferences.fontScale
+            ) {
+                val appScope = rememberCoroutineScope()
+                val securityScopeKey = firebaseUser?.uid ?: "guest"
+
+                // Mirror the real account into the local display profile whenever the user changes.
+                LaunchedEffect(firebaseUser?.uid) {
+                    firebaseUser?.let { user ->
+                        chatViewModel.syncAccountFromAuth(user.email, user.displayName)
+                    }
+                }
+
+                LaunchedEffect(Unit) {
+                    GoogleSignInController.attemptSilentAutoSignIn(
+                        context = this@MainActivity,
+                        scope = appScope,
+                        // A restored Firebase session is picked up by the auth state listener above.
+                        onAuthSuccess = { _: AuthenticatedUserInfo -> },
+                        onUnauthenticated = { /* Stay on the login screen */ }
+                    )
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (isSignedIn) {
+                        key(securityScopeKey) {
+                            val securityViewModel: ParentSecurityViewModel = viewModel(
+                                key = "parent_security_$securityScopeKey",
+                                factory = ParentSecurityViewModel.factory(applicationContext)
+                            )
+                            val adminViewModel: AdminViewModel = viewModel(
+                                key = "admin_approval_$securityScopeKey",
+                                factory = AdminViewModel.factory(applicationContext)
+                            )
+                            val adminState by adminViewModel.uiState.collectAsStateWithLifecycle()
+
+                            LaunchedEffect(firebaseUser) {
+                                adminViewModel.onAuthUserChanged(firebaseUser)
+                            }
+                            LaunchedEffect(adminState.isVerifiedAdmin) {
+                                chatViewModel.setUnlimitedAccess(adminState.isVerifiedAdmin)
+                            }
+
+                            val performFullSignOut: () -> Unit = {
+                                GoogleSignInController.signOut(
+                                    context = this@MainActivity,
+                                    scope = appScope,
+                                    beforeFirebaseSignOut = {
+                                        com.example.data.GoogleWorkspaceAuthManager.clearCachedToken()
+                                        securityViewModel.detachCloudListeners()
+                                        adminViewModel.detachCloudListeners()
+                                    },
+                                    onComplete = {
+                                        chatViewModel.setUnlimitedAccess(false); chatViewModel.signOut()
+                                    }
+                                )
+                            }
+
+                            var isDeletingAccount by remember { mutableStateOf(false) }
+                            val isArabicUi = uiState.preferences.language == com.example.model.AppLanguage.ARABIC
+                            val performAccountDeletion: () -> Unit = {
+                                if (!isDeletingAccount) {
+                                    isDeletingAccount = true
+                                    appScope.launch {
+                                        try {
+                                            val outcome = FirebaseAccountDeletionExecutor.deleteCurrentAccount(
+                                                activity = this@MainActivity,
+                                                detachCloudListeners = {
+                                                    securityViewModel.detachCloudListeners()
+                                                    adminViewModel.detachCloudListeners()
+                                                },
+                                                onResetUiState = {
+                                                    chatViewModel.completeAccountDeletionReset()
+                                                }
+                                            )
+                                            val toastMessage = when (outcome) {
+                                                is AccountDeletionOutcome.Deleted -> if (isArabicUi) {
+                                                    "تم حذف الحساب والبيانات المحلية نهائياً."
+                                                } else {
+                                                    "Account and local data permanently deleted."
+                                                }
+                                                AccountDeletionOutcome.Cancelled -> if (isArabicUi) {
+                                                    "تم إلغاء حذف الحساب."
+                                                } else {
+                                                    "Account deletion cancelled."
+                                                }
+                                                AccountDeletionOutcome.AdminAccountProtected -> if (isArabicUi) {
+                                                    "لا يمكن حذف حساب المشرف ذاتياً من داخل التطبيق."
+                                                } else {
+                                                    "Administrator accounts cannot be self-deleted from the app."
+                                                }
+                                                is AccountDeletionOutcome.ReauthFailed -> outcome.message
+                                                is AccountDeletionOutcome.Error -> outcome.message
+                                            }
+                                            android.widget.Toast.makeText(
+                                                this@MainActivity,
+                                                toastMessage,
+                                                android.widget.Toast.LENGTH_LONG
+                                            ).show()
+                                        } finally {
+                                            isDeletingAccount = false
+                                        }
+                                    }
+                                }
+                            }
+
+                            val requiresApprovalGate = firebaseUser != null &&
+                                !adminState.isVerifiedAdmin &&
+                                (
+                                    adminState.isLoading ||
+                                        adminState.isRecordDeleted ||
+                                        adminState.ownAccount?.status != AccountApprovalStatus.APPROVED
+                                    )
+
+                            if (requiresApprovalGate) {
+                                AccountApprovalGateScreen(
+                                    adminState = adminState,
+                                    isArabic = isArabicUi,
+                                    onRefresh = {
+                                        appScope.launch {
+                                            val wasUnverified = adminState.signedInUser?.emailVerified == false
+                                            EmailAuthController.reloadCurrentUser()
+                                            if (wasUnverified) {
+                                                // AuthStateListener does not fire on reload, so push the fresh user in.
+                                                adminViewModel.onAuthUserChanged(authProvider.currentUser())
+                                            } else {
+                                                adminViewModel.refreshStatus()
+                                            }
+                                        }
+                                    },
+                                    onResendVerification = {
+                                        appScope.launch {
+                                            val sent = EmailAuthController.resendVerificationEmail()
+                                            android.widget.Toast.makeText(
+                                                this@MainActivity,
+                                                if (isArabicUi) {
+                                                    if (sent) "أُرسل رابط التوثيق." else "تعذّر إرسال الرابط. حاول لاحقاً."
+                                                } else {
+                                                    if (sent) "Verification email sent." else "Couldn't send the email. Try again later."
+                                                },
+                                                android.widget.Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    },
+                                    onSignOut = performFullSignOut,
+                                    isDeletingAccount = isDeletingAccount,
+                                    onDeleteAccount = performAccountDeletion
+                                )
+                            } else {
+                                DuneChatScreen(
+                                    viewModel = chatViewModel,
+                                    securityViewModel = securityViewModel,
+                                    adminViewModel = adminViewModel,
+                                    onPerformFullSignOut = performFullSignOut,
+                                    isDeletingAccount = isDeletingAccount,
+                                    onDeleteAccount = performAccountDeletion
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showLoginScreen,
+                        enter = fadeIn(animationSpec = tween(320, easing = FastOutSlowInEasing)),
+                        exit = fadeOut(animationSpec = tween(360, easing = FastOutSlowInEasing)),
+                        label = "dune_login_screen"
+                    ) {
+                        DuneLoginScreen(
+                            initialEmail = "",
+                            onContinueWithGoogle = {
+                                GoogleSignInController.launchInteractiveGoogleSignIn(
+                                    context = this@MainActivity,
+                                    scope = appScope,
+                                    // The auth state listener switches to the app once Firebase signs in.
+                                    onAuthSuccess = { _ -> },
+                                    onAuthCancelled = {
+                                        /* Keep user safely on login screen; cancellation already logged in controller */
+                                    },
+                                    onAuthError = { message ->
+                                        android.widget.Toast.makeText(
+                                            this@MainActivity,
+                                            message,
+                                            android.widget.Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            },
+                            onSignInWithEmail = { email, password ->
+                                EmailAuthController.signIn(email, password)
+                            },
+                            onSignUpWithEmail = { email, password, displayName ->
+                                EmailAuthController.signUp(email, password, displayName)
+                            },
+                            onSendPasswordReset = { email ->
+                                EmailAuthController.sendPasswordReset(email)
+                            }
+                        )
+                    }
+
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,539 @@
+{
+  "entities": {
+    "Family": {
+      "title": "Family",
+      "description": "Single-parent family authority record enforcing one parent account, one verified parent email, and one active trusted parent device.",
+      "type": "object",
+      "properties": {
+        "parentUid": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the single parent; immutable and equal to the document ID."
+        },
+        "parentEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified lowercase email address of the single parent; immutable after creation."
+        },
+        "parentEmailHash": {
+          "type": "string",
+          "description": "64-character lowercase SHA-256 hex digest of the parent email."
+        },
+        "activeParentDeviceId": {
+          "type": "string",
+          "description": "Unique identifier of the sole active trusted parent device."
+        },
+        "parentDeviceName": {
+          "type": "string",
+          "description": "Human-readable model name of the registered parent device."
+        },
+        "parentPublicKeyBase64": {
+          "type": "string",
+          "description": "Base64-encoded X.509 SPKI ECDSA P-256 public key generated in Android Keystore."
+        },
+        "parentKeyHardwareBacked": {
+          "type": "boolean",
+          "description": "Whether the parent device private key is hardware-backed (TEE or StrongBox)."
+        },
+        "parentKeyAlgorithm": {
+          "type": "string",
+          "enum": ["EC_P256_SHA256"],
+          "description": "Signature algorithm identifier."
+        },
+        "parentDeviceStatus": {
+          "type": "string",
+          "enum": ["ACTIVE", "REVOKED"],
+          "description": "Lifecycle status of the parent device registration."
+        },
+        "recoveryCodeHash": {
+          "type": "string",
+          "description": "Optional 64-character SHA-256 hex hash of the single-use high-assurance recovery code."
+        },
+        "revokedDeviceCount": {
+          "type": "integer",
+          "description": "Monotonic count of revoked parent devices."
+        },
+        "protectionEnabled": {
+          "type": "boolean",
+          "description": "Whether application-level parental protection is currently active."
+        },
+        "securityLevel": {
+          "type": "string",
+          "enum": ["STRICT", "BALANCED", "STANDARD"],
+          "description": "Current parental safety tier."
+        },
+        "activePolicyVersion": {
+          "type": "integer",
+          "description": "Monotonically increasing signed policy version for anti-rollback enforcement."
+        },
+        "summaryEnabled": {
+          "type": "boolean",
+          "description": "Whether child conversation summaries are enabled."
+        },
+        "summaryShareEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Destination email address displayed for summary sharing."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list (max 12) of authorized family member UIDs including the parent UID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp(); immutable."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "parentUid",
+        "parentEmail",
+        "parentEmailHash",
+        "activeParentDeviceId",
+        "parentDeviceName",
+        "parentPublicKeyBase64",
+        "parentKeyHardwareBacked",
+        "parentKeyAlgorithm",
+        "parentDeviceStatus",
+        "revokedDeviceCount",
+        "protectionEnabled",
+        "securityLevel",
+        "activePolicyVersion",
+        "summaryEnabled",
+        "summaryShareEmail",
+        "memberUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ParentEmailLock": {
+      "title": "ParentEmailLock",
+      "description": "Uniqueness lock ensuring a single parent email can only be associated with one family.",
+      "type": "object",
+      "properties": {
+        "parentUid": {
+          "type": "string",
+          "description": "Parent Firebase UID owning the email lock."
+        },
+        "familyId": {
+          "type": "string",
+          "description": "Family ID bound to this email hash."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["parentUid", "familyId", "createdAt"]
+    },
+    "SignedPolicy": {
+      "title": "SignedPolicy",
+      "description": "Immutable, cryptographically signed parental policy version snapshot.",
+      "type": "object",
+      "properties": {
+        "familyId": { "type": "string" },
+        "parentUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "version": { "type": "integer" },
+        "protectionEnabled": { "type": "boolean" },
+        "securityLevel": {
+          "type": "string",
+          "enum": ["STRICT", "BALANCED", "STANDARD"]
+        },
+        "summaryEnabled": { "type": "boolean" },
+        "requireApprovalActions": { "type": "array" },
+        "rules": { "type": "array" },
+        "canonicalPayload": { "type": "string" },
+        "payloadSha256": { "type": "string" },
+        "signatureBase64": { "type": "string" },
+        "signerDeviceId": { "type": "string" },
+        "signerPublicKeyBase64": { "type": "string" },
+        "issuedAtEpochMs": { "type": "integer" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "familyId",
+        "parentUid",
+        "memberUids",
+        "version",
+        "protectionEnabled",
+        "securityLevel",
+        "summaryEnabled",
+        "requireApprovalActions",
+        "rules",
+        "canonicalPayload",
+        "payloadSha256",
+        "signatureBase64",
+        "signerDeviceId",
+        "signerPublicKeyBase64",
+        "issuedAtEpochMs",
+        "createdAt"
+      ]
+    },
+    "PairingCode": {
+      "title": "PairingCode",
+      "description": "Single-use, short-lived, cryptographically signed child device pairing ticket keyed by SHA-256 hash of the temporary code.",
+      "type": "object",
+      "properties": {
+        "familyId": { "type": "string" },
+        "parentUid": { "type": "string" },
+        "parentDeviceId": { "type": "string" },
+        "parentPublicKeyBase64": { "type": "string" },
+        "nonce": { "type": "string" },
+        "signatureBase64": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["OPEN", "CLAIMED", "APPROVED", "REJECTED", "EXPIRED"]
+        },
+        "expiresAtEpochMs": { "type": "integer" },
+        "childUid": { "type": "string" },
+        "childDeviceId": { "type": "string" },
+        "childDeviceName": { "type": "string" },
+        "childProfileLabel": { "type": "string" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "familyId",
+        "parentUid",
+        "parentDeviceId",
+        "parentPublicKeyBase64",
+        "nonce",
+        "signatureBase64",
+        "status",
+        "expiresAtEpochMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChildDevice": {
+      "title": "ChildDevice",
+      "description": "Approved child device enrolled under the single parent device.",
+      "type": "object",
+      "properties": {
+        "familyId": { "type": "string" },
+        "parentUid": { "type": "string" },
+        "childUid": { "type": "string" },
+        "childDeviceId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "profileLabel": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "REVOKED"]
+        },
+        "pairingCodeHash": { "type": "string" },
+        "appliedPolicyVersion": { "type": "integer" },
+        "memberUids": { "type": "array" },
+        "lastSyncedEpochMs": { "type": "integer" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "familyId",
+        "parentUid",
+        "childUid",
+        "childDeviceId",
+        "deviceName",
+        "profileLabel",
+        "status",
+        "pairingCodeHash",
+        "appliedPolicyVersion",
+        "memberUids",
+        "lastSyncedEpochMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ApprovalRequest": {
+      "title": "ApprovalRequest",
+      "description": "Operation-bound sensitive AI action approval request with single-use biometric parent decision.",
+      "type": "object",
+      "properties": {
+        "familyId": { "type": "string" },
+        "parentUid": { "type": "string" },
+        "childUid": { "type": "string" },
+        "childDeviceId": { "type": "string" },
+        "childProfileLabel": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "operationType": {
+          "type": "string",
+          "enum": [
+            "PURCHASE",
+            "EXTERNAL_MESSAGE",
+            "SHARE_PERSONAL_DATA",
+            "DELETE_FILE",
+            "EXTERNAL_UPLOAD",
+            "SENSITIVE_ACCOUNT_CHANGE",
+            "POLICY_CHANGE"
+          ]
+        },
+        "operationTitle": { "type": "string" },
+        "destination": { "type": "string" },
+        "affectedResources": { "type": "string" },
+        "consequences": { "type": "string" },
+        "payloadSha256": { "type": "string" },
+        "challengeNonce": { "type": "string" },
+        "challengeExpiresAtEpochMs": { "type": "integer" },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "APPROVED", "REJECTED", "EXPIRED", "CONSUMED"]
+        },
+        "decisionSignatureBase64": { "type": "string" },
+        "decisionSignerDeviceId": { "type": "string" },
+        "decisionExpiresAtEpochMs": { "type": "integer" },
+        "decidedAtEpochMs": { "type": "integer" },
+        "consumedAtEpochMs": { "type": "integer" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "familyId",
+        "parentUid",
+        "childUid",
+        "childDeviceId",
+        "childProfileLabel",
+        "memberUids",
+        "operationType",
+        "operationTitle",
+        "destination",
+        "affectedResources",
+        "consequences",
+        "payloadSha256",
+        "challengeNonce",
+        "challengeExpiresAtEpochMs",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only hash-chained security audit log entry.",
+      "type": "object",
+      "properties": {
+        "familyId": { "type": "string" },
+        "parentUid": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorRole": {
+          "type": "string",
+          "enum": ["PARENT", "CHILD", "SYSTEM"]
+        },
+        "actorDeviceId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "eventType": { "type": "string" },
+        "summary": { "type": "string" },
+        "outcome": {
+          "type": "string",
+          "enum": ["ALLOWED", "DENIED", "PENDING", "REVOKED", "VERIFIED", "ERROR"]
+        },
+        "policyVersion": { "type": "integer" },
+        "prevHash": { "type": "string" },
+        "entryHash": { "type": "string" },
+        "occurredAtEpochMs": { "type": "integer" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "familyId",
+        "parentUid",
+        "actorUid",
+        "actorRole",
+        "actorDeviceId",
+        "memberUids",
+        "eventType",
+        "summary",
+        "outcome",
+        "policyVersion",
+        "prevHash",
+        "entryHash",
+        "occurredAtEpochMs",
+        "createdAt"
+      ]
+    },
+    "ChildMembership": {
+      "title": "ChildMembership",
+      "description": "Parent-written lookup pointer allowing an approved child account to discover its paired family.",
+      "type": "object",
+      "properties": {
+        "childUid": { "type": "string" },
+        "familyId": { "type": "string" },
+        "parentUid": { "type": "string" },
+        "childDeviceId": { "type": "string" },
+        "parentPublicKeyBase64": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "REVOKED"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "childUid",
+        "familyId",
+        "parentUid",
+        "childDeviceId",
+        "parentPublicKeyBase64",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Admin-moderated user account approval record gating application access after Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Authenticated Firebase UID equal to the document ID; immutable."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address; immutable after creation."
+        },
+        "emailLower": {
+          "type": "string",
+          "format": "email",
+          "description": "Lowercase normalized verified email address matching request.auth.token.email.lower(); immutable."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name synced from Google Sign-In profile."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "APPROVED", "REJECTED", "SUSPENDED", "BANNED"],
+          "description": "Server-enforced approval/moderation status. New non-admin accounts always start as PENDING."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["USER", "ADMIN"],
+          "description": "Immutable account role. Only the verified app admin email can hold ADMIN."
+        },
+        "statusNote": {
+          "type": "string",
+          "description": "Optional moderation note or suspension/ban reason entered by the admin."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp(); immutable."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "lastSignInAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the user's most recent verified sign-in."
+        },
+        "reviewedByEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Lowercase verified email of the admin who last changed status."
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the most recent admin status decision."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "emailLower",
+        "displayName",
+        "status",
+        "role",
+        "createdAt",
+        "updatedAt",
+        "lastSignInAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/families/{familyId}": {
+      "schema": { "$ref": "#/entities/Family" },
+      "description": "Single trusted parent device authority record (familyId == parentUid)."
+    },
+    "/parentEmailLocks/{emailHash}": {
+      "schema": { "$ref": "#/entities/ParentEmailLock" },
+      "description": "Uniqueness lock binding one parent email hash to one family."
+    },
+    "/families/{familyId}/policies/{versionId}": {
+      "schema": { "$ref": "#/entities/SignedPolicy" },
+      "description": "Immutable ECDSA-signed policy versions."
+    },
+    "/pairingCodes/{codeHash}": {
+      "schema": { "$ref": "#/entities/PairingCode" },
+      "description": "Single-use short-lived child device pairing tickets keyed by code SHA-256 hash."
+    },
+    "/families/{familyId}/children/{childDeviceId}": {
+      "schema": { "$ref": "#/entities/ChildDevice" },
+      "description": "Approved child devices belonging to a family."
+    },
+    "/families/{familyId}/approvals/{requestId}": {
+      "schema": { "$ref": "#/entities/ApprovalRequest" },
+      "description": "Sensitive action approval queue with terminal-state locking."
+    },
+    "/families/{familyId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only hash-chained security audit logs."
+    },
+    "/childMemberships/{childUid}": {
+      "schema": { "$ref": "#/entities/ChildMembership" },
+      "description": "Parent-controlled family discovery record for paired child accounts."
+    },
+    "/userAccounts/{uid}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Admin-gated user account directory and approval workflow state."
+    }
+  }
+}

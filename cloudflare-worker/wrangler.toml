@@ -1,0 +1,22 @@
+name = "dune-image-engine"
+main = "src/index.js"
+compatibility_date = "2025-11-01"
+
+[ai]
+binding = "AI"
+
+[[durable_objects.bindings]]
+name = "QUOTA"
+class_name = "QuotaDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["QuotaDO"]
+
+[vars]
+FIREBASE_PROJECT_ID = "dune-b2643"
+FIRESTORE_DATABASE_ID = "(default)"
+MODEL_STANDARD = "@cf/black-forest-labs/flux-2-klein-4b"
+MODEL_HQ = "@cf/black-forest-labs/flux-2-klein-9b"
+RATE_PER_MINUTE = "6"
+# Secret: FIREBASE_SA_JSON

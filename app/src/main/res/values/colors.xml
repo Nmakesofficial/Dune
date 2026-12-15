@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="dune_void">#FF000000</color>
+    <color name="dune_sand">#FFFFCD8E</color>
+    <color name="dune_terracotta">#FFE08A6D</color>
+    <color name="dune_ivory">#FFF2EFE9</color>
+</resources>

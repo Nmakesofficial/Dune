@@ -422,3 +422,18 @@ private tailrec fun Context.unwrapLocalizedContext(): Context =
         is LocalizedContextWrapper -> baseContext.unwrapLocalizedContext()
         else -> this
     }
+
+/**
+ * Resolves a string resource against the in-app language ([LocalConfiguration] is provided by
+ * [ProvideAppLocale]) instead of the device language. Used by popups/menus, which can otherwise
+ * keep showing the device language (e.g. Arabic) when the app language is English.
+ */
+@Composable
+fun appStringResource(@androidx.annotation.StringRes id: Int, vararg args: Any): String {
+    val context = LocalContext.current
+    val config = LocalConfiguration.current
+    val localized = remember(context, config) {
+        runCatching { context.createConfigurationContext(config) }.getOrDefault(context)
+    }
+    return if (args.isEmpty()) localized.resources.getString(id) else localized.resources.getString(id, *args)
+}

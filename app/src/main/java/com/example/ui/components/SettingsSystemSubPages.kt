@@ -564,7 +564,7 @@ internal fun PlanDetailSubPage(
             )
             val quotaRows = listOf(
                 (if (isArabic) "الرسائل اليومية" else "Daily messages") to "${plan.dailyMessages}",
-                (if (isArabic) "الأوراق والأبحاث العلمية" else "Research & science papers") to "${plan.dailyResearch}",
+                (if (isArabic) "الأبحاث والأسواق" else "Research & market lookups") to "${plan.dailyResearch}",
                 (if (isArabic) "جلسات وكيل البرمجة" else "Dev agent builds") to "${plan.dailyDevBuilds}",
                 (if (isArabic) "دقائق المحادثة الصوتية" else "Voice conversation") to "${plan.dailyVoiceMinutes} min",
                 (if (isArabic) "معاينات وإنشاء الصور" else "Image previews") to "${plan.dailyImages}"
@@ -659,7 +659,7 @@ internal fun PlanDetailSubPage(
 
 private fun planShortTagline(plan: SubscriptionPlan, isArabic: Boolean): String = when (plan) {
     SubscriptionPlan.FREE -> if (isArabic) "للتجربة والاستخدام اليومي الخفيف" else "Essential daily chat & search"
-    SubscriptionPlan.STUDENT -> if (isArabic) "مخصصة للطلبة والأبحاث الجامعية" else "Built for study & science papers"
+    SubscriptionPlan.STUDENT -> if (isArabic) "مخصصة للطلبة والدراسة" else "Built for study & learning"
     SubscriptionPlan.MEDIUM -> if (isArabic) "توازن ممتاز للكتابة والعمل اليومي" else "Balanced power for daily work"
     SubscriptionPlan.PRO -> if (isArabic) "للمطورين والأعمال والبحث المكثّف" else "For developers, business & deep work"
     SubscriptionPlan.MAX -> if (isArabic) "أقصى سعة للفرق والمشاريع الضخمة" else "Maximum limits for heavy workflows"
@@ -674,7 +674,7 @@ private fun planLongDescription(plan: SubscriptionPlan, isArabic: Boolean): Stri
     SubscriptionPlan.STUDENT -> if (isArabic) {
         "مصمّمة خصيصاً للطلبة والباحثين؛ توسّع حصة الأوراق العلمية والملخصات الدراسية ودقائق الصوت لتسهيل المذاكرة وتنظيم المراجع."
     } else {
-        "Tailored for students and learners with generous science paper lookups, editable study notes, and extended voice practice at an academic price."
+        "Tailored for students and learners with generous research lookups, editable study notes, and extended voice practice at an academic price."
     }
     SubscriptionPlan.MEDIUM -> if (isArabic) {
         "خيار عملي لمن يعتمد على التطبيق يومياً في صياغة النصوص، وتحليل الأسواق، ومقارنة عروض التسوق، وبناء مشاريع برمجية صغيرة."
@@ -704,12 +704,12 @@ private fun planDetailedFeatures(plan: SubscriptionPlan, isArabic: Boolean): Lis
         "Local-first privacy" to "Ghost chat mode, on-device storage, and one-tap conversation export."
     )
     SubscriptionPlan.STUDENT -> if (isArabic) listOf(
-        "أوراق علمية موسّعة" to "حتى ${plan.dailyResearch} ورقة علمية يومياً مع نقاط تفاعلية ومصادر ويكيبيديا.",
+        "أبحاث موسّعة" to "حتى ${plan.dailyResearch} عملية بحث يومياً مع مصادر.",
         "محرر أوراق ومذكرات" to "تحويل أي رد إلى ورقة قراءة قابلة للتعديل والاستماع الصوتي.",
         "خصم تعليمي دائم" to "سعر مخفّض مخصص للطلبة والمعلمين مع ${plan.dailyVoiceMinutes} دقيقة صوت يومياً.",
         "مشاريع برمجية دراسية" to "حتى ${plan.dailyDevBuilds} جلسات بناء كود يومياً وتنزيل الملفات بصيغة ZIP."
     ) else listOf(
-        "Expanded science papers" to "Up to ${plan.dailyResearch} interactive research cards per day with live source citations.",
+        "Expanded research" to "Up to ${plan.dailyResearch} research lookups per day with live source citations.",
         "Editable study papers" to "Turn any answer into a clean reading paper with highlights and audio playback.",
         "Academic pricing" to "Discounted monthly rate with ${plan.dailyVoiceMinutes} daily voice minutes.",
         "Coursework coding" to "Up to ${plan.dailyDevBuilds} Dev Agent builds daily with full ZIP downloads."
@@ -734,7 +734,7 @@ private fun planDetailedFeatures(plan: SubscriptionPlan, isArabic: Boolean): Lis
         "دمج ونقل المحادثات" to "دمج محادثات متعددة أو تصديرها بسهولة بصيغة Markdown."
     ) else listOf(
         "Advanced Dev Agent" to "Up to ${plan.dailyDevBuilds} builds daily with full-screen code viewer, inline editing, and ZIP export.",
-        "Deep research capacity" to "${plan.dailyResearch} daily science and market analyses with collapsible thinking notes.",
+        "Deep research capacity" to "${plan.dailyResearch} daily research and market analyses with collapsible thinking notes.",
         "Commerce & seller studio" to "Multi-store offer comparisons, direct retailer links, and dropshipping JSON exports.",
         "Extended voice studio" to "${plan.dailyVoiceMinutes} daily voice minutes across 9 languages and installed TTS voices.",
         "High-volume image previews" to "Up to ${plan.dailyImages} daily previews with one-tap PNG saving.",
@@ -1311,9 +1311,9 @@ internal fun AboutSubPage(
 
             Text(
                 text = if (isArabic) {
-                    "مساحة عمل ذكية محلية أولاً: محادثات، أوراق علمية مباشرة، رسوم بيانية للأسواق، ووكيل برمجة مع تصدير آمن."
+                    "مساحة عمل ذكية محلية أولاً: محادثات، رسوم بيانية للأسواق، ووكيل برمجة مع تصدير آمن."
                 } else {
-                    "Local-first intelligent workspace with live science papers, market charts, Dev IDE & secure SAF exports."
+                    "Local-first intelligent workspace with live market charts, Dev IDE & secure SAF exports."
                 },
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontFamily = uiFont,

@@ -50,8 +50,8 @@ class ReplyRouterTest {
 
     @Test
     fun aiModeIsUsedCaseInsensitivelyAndTrimmed() {
-        val ai = Classifier(" science " to false)
-        assertEquals(ReplyMode.SCIENCE to false, route("Tell me why the sky looks blue at noon", ai))
+        val ai = Classifier(" market " to false)
+        assertEquals(ReplyMode.MARKET to false, route("Tell me why the sky looks blue at noon", ai))
         assertEquals(1, ai.calls)
     }
 
@@ -111,7 +111,6 @@ class ReplyRouterTest {
     fun keywordDetectionCoversCommandsAndArabic() {
         assertEquals(ReplyMode.CHAT, ReplyRouter.detectKeywordMode(""))
         assertEquals(ReplyMode.IMAGE_GEN, ReplyRouter.detectKeywordMode("/image a cat"))
-        assertEquals(ReplyMode.OFFICE_STUDIO, ReplyRouter.detectKeywordMode("/doc quarterly report"))
         assertEquals(ReplyMode.IMAGE_GEN, ReplyRouter.detectKeywordMode("ارسم قطة"))
         assertEquals(ReplyMode.CHAT, ReplyRouter.detectKeywordMode("Tell me why the sky looks blue at noon"))
     }

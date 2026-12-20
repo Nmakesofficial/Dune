@@ -40,7 +40,6 @@ internal object ReplyRouter {
         val lower = text.lowercase(Locale.ROOT)
 
         when {
-            lower.startsWith("/science") || lower.startsWith("/research") -> return ReplyMode.SCIENCE
             lower.startsWith("/paper") || lower.startsWith("/story") || lower.startsWith("/book") -> return ReplyMode.PAPER
             lower.startsWith("/stock") || lower.startsWith("/market") || lower.startsWith("/chart") -> return ReplyMode.MARKET
             lower.startsWith("/code") || lower.startsWith("/dev") || lower.startsWith("/agent") ||
@@ -48,9 +47,6 @@ internal object ReplyRouter {
             lower.startsWith("/image") || lower.startsWith("/draw") -> return ReplyMode.IMAGE_GEN
             lower.startsWith("/shop") || lower.startsWith("/buy") -> return ReplyMode.SHOPPING
             lower.startsWith("/sell") || lower.startsWith("/store") || lower.startsWith("/dropship") -> return ReplyMode.SELLER_STUDIO
-            lower.startsWith("/doc") || lower.startsWith("/word") || lower.startsWith("/excel") ||
-                lower.startsWith("/sheet") || lower.startsWith("/slides") || lower.startsWith("/ppt") ||
-                lower.startsWith("/office") || lower.startsWith("/pdf") -> return ReplyMode.OFFICE_STUDIO
         }
 
         val sellerTriggers = listOf(
@@ -64,8 +60,6 @@ internal object ReplyRouter {
             "أريد شراء", "ابحث عن عرض", "أفضل سعر", "قارن الأسعار", "اشتري لي"
         )
         if (shoppingTriggers.any { lower.contains(it) }) return ReplyMode.SHOPPING
-
-        if (OfficeStudioBuilder.isOfficePrompt(text)) return ReplyMode.OFFICE_STUDIO
 
         val marketTriggers = listOf(
             "stock price", "live chart", "market analysis", "wall street", "nasdaq", "tadawul", "aramco",
@@ -87,12 +81,6 @@ internal object ReplyRouter {
             "ارسم", "أنشئ صورة", "انشئ صورة", "صمم صورة", "صمم لي صورة", "ولّد صورة", "ولد صورة"
         )
         if (imageTriggers.any { lower.contains(it) }) return ReplyMode.IMAGE_GEN
-
-        val scienceTriggers = listOf(
-            "science paper", "scientific paper", "deep research", "research paper", "specimen",
-            "ورقة علمية", "بحث علمي", "دراسة علمية", "عينة علمية"
-        )
-        if (scienceTriggers.any { lower.contains(it) }) return ReplyMode.SCIENCE
 
         val paperTriggers = listOf(
             "write a story", "short story", "story paper", "reading paper", "open paper", "create a paper",

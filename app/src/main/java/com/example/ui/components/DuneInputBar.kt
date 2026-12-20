@@ -61,7 +61,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
+import com.example.ui.theme.appStringResource as stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -95,7 +95,7 @@ import com.example.ui.theme.isDominantlyArabic
  * - Collapsed (idle & empty): minimal single-row pill (mode-aware placeholder + delicate outline mic,
  *   plus a tiny removable badge whenever a mode like Science, Paper, Agent, or Create image is active).
  * - Expanded (focused, typing, attaching, or dictating): reveals paperclip attach, the **More**
- *   composer controls button (`•••` opening [ComposerControlsPopup] with Add photos & files,
+ *   composer controls button (`•••` opening [ComposerControlsPopup] with Photos & videos | Files cards,
  *   Agent mode, Use connectors, Deep research, Create image, and More >), toggleable `Thinking`
  *   pill, and crisp arrow Send button.
  *
@@ -121,16 +121,15 @@ fun DuneInputBar(
     onInputChanged: (String) -> Unit,
     onReplyModeChanged: (ReplyMode) -> Unit,
     onToggleAgentMode: () -> Unit,
-    onToggleDeepResearch: () -> Unit,
     onToggleCreateImage: () -> Unit,
     onToggleConnector: (String) -> Unit,
     onToggleAllConnectors: () -> Unit,
-    onOpenOfficeStudio: () -> Unit = {},
     onOpenVoiceMode: () -> Unit,
     onMicClick: () -> Unit,
     onCancelDictation: () -> Unit,
-    onAttachClick: () -> Unit,
-    onQuickSettingsClick: () -> Unit,
+    onPickPhotosAndVideos: () -> Unit,
+    onPickFiles: () -> Unit,
+    onOpenAiTask: () -> Unit,
     onToggleThinking: () -> Unit,
     onSendClick: () -> Unit,
     onStopGenerating: () -> Unit = {},
@@ -162,7 +161,6 @@ fun DuneInputBar(
     val placeholderRes = when {
         isCreateImageMode -> R.string.placeholder_image_mode
         isAgentModeEnabled -> R.string.placeholder_agent_mode
-        replyMode == ReplyMode.SCIENCE -> R.string.placeholder_science
         replyMode == ReplyMode.PAPER -> R.string.placeholder_paper
         else -> R.string.input_placeholder
     }
@@ -323,14 +321,12 @@ fun DuneInputBar(
                     )
                 }
 
-                // Collapsed subtle badge so user sees when Science, Paper, Agent, or Create image is active
+                // Collapsed subtle badge so user sees when Paper, Agent, or Create image is active
                 if (!isExpanded && (replyMode != ReplyMode.CHAT || isAgentModeEnabled || isCreateImageMode)) {
                     val modeTint = if (colors.isDark) colors.accentSand else colors.heroLogo
                     val badgeLabel = when {
                         isAgentModeEnabled -> stringResource(R.string.composer_agent_mode)
                         isCreateImageMode -> stringResource(R.string.composer_create_image)
-                        replyMode == ReplyMode.SCIENCE -> stringResource(R.string.mode_science)
-                        replyMode == ReplyMode.OFFICE_STUDIO -> if (isRtlUi) "Office" else "Office"
                         else -> stringResource(R.string.mode_paper)
                     }
                     Row(
@@ -352,13 +348,6 @@ fun DuneInputBar(
                         when {
                             isAgentModeEnabled -> ThinAgentModeIcon(tint = modeTint, modifier = Modifier.size(13.dp))
                             isCreateImageMode -> ThinCreateImageIcon(tint = modeTint, modifier = Modifier.size(13.dp))
-                            replyMode == ReplyMode.SCIENCE -> ThinDeepResearchIcon(tint = modeTint, modifier = Modifier.size(13.dp))
-                            replyMode == ReplyMode.OFFICE_STUDIO -> Icon(
-                                imageVector = Icons.Outlined.Description,
-                                contentDescription = null,
-                                tint = modeTint,
-                                modifier = Modifier.size(13.dp)
-                            )
                             else -> ThinPaperIcon(tint = modeTint, modifier = Modifier.size(13.dp))
                         }
                         Text(
@@ -498,18 +487,6 @@ fun DuneInputBar(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (replyMode == ReplyMode.SCIENCE) {
-                                ComposerModePill(
-                                    label = stringResource(R.string.composer_deep_research),
-                                    selected = true,
-                                    fontFamily = uiFontFamily,
-                                    tag = "mode_pill_science",
-                                    onClick = { onReplyModeChanged(ReplyMode.CHAT) },
-                                    icon = { tint ->
-                                        ThinDeepResearchIcon(tint = tint, modifier = Modifier.size(14.dp))
-                                    }
-                                )
-                            }
                             if (replyMode == ReplyMode.PAPER) {
                                 ComposerModePill(
                                     label = stringResource(R.string.mode_paper),
@@ -564,7 +541,7 @@ fun DuneInputBar(
                                     .size(48.dp)
                                     .minimumInteractiveComponentSize()
                                     .clip(CircleShape)
-                                    .clickable(role = Role.Button, onClick = onAttachClick)
+                                    .clickable(role = Role.Button) { isMoreMenuOpen = !isMoreMenuOpen }
                                     .semantics { contentDescription = attachCd }
                                     .testTag("attach_button"),
                                 contentAlignment = Alignment.Center
@@ -628,27 +605,19 @@ fun DuneInputBar(
 
                                 if (isMoreMenuOpen) {
                                     ComposerControlsPopup(
-                                        replyMode = replyMode,
                                         isAgentModeEnabled = isAgentModeEnabled,
                                         isCreateImageMode = isCreateImageMode,
                                         activeConnectorIds = activeConnectorIds,
                                         isGoogleWorkspaceAuthorized = isGoogleWorkspaceAuthorized,
                                         onConnectGoogleWorkspace = onConnectGoogleWorkspace,
                                         onDismiss = { isMoreMenuOpen = false },
-                                        onAddPhotosAndFiles = onAttachClick,
+                                        onPickPhotosAndVideos = onPickPhotosAndVideos,
+                                        onPickFiles = onPickFiles,
                                         onToggleAgentMode = onToggleAgentMode,
-                                        onToggleDeepResearch = onToggleDeepResearch,
                                         onToggleCreateImage = onToggleCreateImage,
                                         onToggleConnector = onToggleConnector,
                                         onToggleAllConnectors = onToggleAllConnectors,
-                                        onTogglePaperMode = {
-                                            onReplyModeChanged(
-                                                if (replyMode == ReplyMode.PAPER) ReplyMode.CHAT else ReplyMode.PAPER
-                                            )
-                                        },
-                                        onOpenOfficeStudio = onOpenOfficeStudio,
-                                        onOpenVoiceMode = onOpenVoiceMode,
-                                        onOpenAppSettings = onQuickSettingsClick
+                                        onOpenAiTask = onOpenAiTask
                                     )
                                 }
                             }

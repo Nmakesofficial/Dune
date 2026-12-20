@@ -64,7 +64,10 @@ object EmailAuthController {
 
     suspend fun signIn(email: String, password: String): EmailAuthResult =
         runAuth {
-            Firebase.auth.signInWithEmailAndPassword(email.trim(), password).await()
+            val signedIn = Firebase.auth.signInWithEmailAndPassword(email.trim(), password).await().user
+            // Refresh the cached profile so an e-mail verified on another device/session counts immediately.
+            runCatching { signedIn?.reload()?.await() }
+                .onFailure { AppLog.w(TAG, "Post-sign-in reload failed: ${it.message}") }
             currentUserResult()
         }
 

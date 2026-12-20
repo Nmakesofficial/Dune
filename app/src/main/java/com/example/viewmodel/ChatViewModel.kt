@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppAnalytics
 import com.example.data.AppError
+import com.example.data.ChatHistoryStore
 import com.example.data.ChatReplyRepository
 import com.example.data.ColabMcpClient
 import com.example.data.GeminiAiErrorMapper
@@ -18,7 +19,6 @@ import com.example.data.GoogleWorkspaceAuthStatus
 import com.example.data.InputTooLargeException
 import com.example.data.MarketDataService
 import com.example.data.NotebookFormatConverter
-import com.example.data.OfficeStudioBuilder
 import com.example.data.PreferencesRepository
 import com.example.data.WorkspaceAuthOutcome
 import com.example.security.CrashlyticsReporter
@@ -37,8 +37,6 @@ import com.example.model.EnglishFontStyle
 import com.example.model.GeneratedImagePreview
 import com.example.model.HighlightTone
 import com.example.model.MessageFeedback
-import com.example.model.OfficeDocType
-import com.example.model.OfficeWorkspaceDocument
 import com.example.model.PaperParagraph
 import com.example.model.ParentalControlsConfig
 import com.example.model.ReplyMode
@@ -57,7 +55,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -71,6 +74,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private val replyRepository: ChatReplyRepository = GeminiChatReplyRepository(application)
     private val preferencesRepository = PreferencesRepository(application)
+    private val chatHistoryStore = ChatHistoryStore(application)
     private val googleDriveService = GoogleDriveWorkspaceService()
     private val colabMcpClient = ColabMcpClient()
 
@@ -78,6 +82,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
     private var replyJob: Job? = null
+
+    /** uid whose chats are currently loaded; null while signed out or while switching accounts. */
+    private val historyOwner = MutableStateFlow<String?>(null)
+    private var historyLoadJob: Job? = null
     private var pendingWorkspaceAction: (suspend (String) -> Unit)? = null
 
     private data class TurnOptions(
@@ -91,7 +99,77 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val turnOptions = mutableMapOf<String, TurnOptions>()
     private var dictationBase = ""
 
+    @OptIn(FlowPreview::class)
+    private fun startHistoryAutosave() {
+        viewModelScope.launch {
+            combine(_uiState.map { it.sessions }.distinctUntilChanged(), historyOwner) { sessions, uid -> uid to sessions }
+                .debounce(HISTORY_SAVE_DEBOUNCE_MS)
+                .collect { (uid, sessions) ->
+                    // Checked after the debounce so a stale snapshot of a previous account is never written.
+                    if (uid != null && uid == historyOwner.value) {
+                        chatHistoryStore.save(uid, sessions)
+                    }
+                }
+        }
+    }
+
+    /**
+     * Called whenever the Firebase user changes (cold start, sign-in, sign-out, account switch).
+     * Chats are stored per uid: the previous account's chats are removed from memory first, then the
+     * new account's saved chats are loaded. Signing out keeps the files, so chats return after sign-in.
+     */
+    fun onAuthUserChanged(uid: String?) {
+        val normalized = uid?.takeIf { it.isNotBlank() }
+        if (normalized == historyOwner.value && (normalized != null || _uiState.value.sessions.isEmpty())) return
+        historyLoadJob?.cancel()
+        replyJob?.cancel()
+        // Flush the outgoing account's chats right away so nothing typed in the last moments is lost.
+        historyOwner.value?.let { previousUid ->
+            val snapshot = _uiState.value.sessions
+            viewModelScope.launch { chatHistoryStore.save(previousUid, snapshot) }
+        }
+        historyOwner.value = null // pause autosave while the in-memory chats are swapped
+        _uiState.update { it.withFreshChatContext(sessions = emptyList()) }
+        if (normalized == null) return
+        historyLoadJob = viewModelScope.launch {
+            val saved = chatHistoryStore.load(normalized)
+            _uiState.update { state ->
+                // Keep anything the person already started while the saved chats were loading.
+                val extra = saved.filterNot { old -> state.sessions.any { it.id == old.id } }
+                state.copy(sessions = (state.sessions + extra).sortedByDescending { it.updatedAtMillis })
+            }
+            historyOwner.value = normalized
+        }
+    }
+
+    private fun ChatUiState.withFreshChatContext(sessions: List<ChatSession>): ChatUiState = copy(
+        sessions = sessions,
+        activeSessionId = null,
+        ghostMessages = emptyList(),
+        isGhostMode = false,
+        isGenerating = false,
+        streamingMessageId = null,
+        pendingImageUri = null,
+        pendingImageUris = emptyList(),
+        pendingFiles = emptyList(),
+        inputText = "",
+        drawerSearchQuery = "",
+        openPaperMessageId = null,
+        openDevMessageId = null,
+        playingPaperMessageId = null,
+        playingParagraphIndex = -1,
+        speakingMessageId = null,
+        transferSessionId = null,
+        draftConnectorIds = emptySet(),
+        isConnectorsPopoverOpen = false,
+        replyMode = ReplyMode.CHAT,
+        isAgentModeEnabled = false,
+        isCreateImageMode = false,
+        verseSeed = verseSeed + 1
+    )
+
     init {
+        startHistoryAutosave()
         viewModelScope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
                 AppAnalytics.setConsent(prefs.analyticsConsent)
@@ -125,16 +203,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onImagesSelected(uris: List<String>) {
-        if (uris.isEmpty()) {
-            _uiState.update { it.copy(isAttachmentSheetOpen = false) }
-            return
-        }
+        if (uris.isEmpty()) return
         _uiState.update { state ->
             val merged = (state.allPendingImageUris + uris).distinct().take(8)
             state.copy(
                 pendingImageUri = merged.firstOrNull(),
                 pendingImageUris = merged,
-                isAttachmentSheetOpen = false
             )
         }
     }
@@ -159,15 +233,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onFilesSelected(files: List<AttachedUserFile>) {
-        if (files.isEmpty()) {
-            _uiState.update { it.copy(isAttachmentSheetOpen = false) }
-            return
-        }
+        if (files.isEmpty()) return
         _uiState.update { state ->
             val merged = (state.pendingFiles + files).distinctBy { it.uri }.take(8)
             state.copy(
                 pendingFiles = merged,
-                isAttachmentSheetOpen = false
             )
         }
     }
@@ -210,17 +280,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 replyMode = mode,
                 isAgentModeEnabled = if (mode != ReplyMode.CHAT) false else it.isAgentModeEnabled,
                 isCreateImageMode = if (mode != ReplyMode.CHAT) false else it.isCreateImageMode
-            )
-        }
-    }
-
-    fun toggleDeepResearch() {
-        _uiState.update {
-            val entering = it.replyMode != ReplyMode.SCIENCE
-            it.copy(
-                replyMode = if (entering) ReplyMode.SCIENCE else ReplyMode.CHAT,
-                isAgentModeEnabled = if (entering) false else it.isAgentModeEnabled,
-                isCreateImageMode = if (entering) false else it.isCreateImageMode
             )
         }
     }
@@ -357,14 +416,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(isConnectorsPopoverOpen = false) }
     }
 
-    fun openAttachmentSheet() {
-        _uiState.update { it.copy(isAttachmentSheetOpen = true) }
-    }
-
-    fun dismissAttachmentSheet() {
-        _uiState.update { it.copy(isAttachmentSheetOpen = false) }
-    }
-
     fun openSettingsSheet() {
         _uiState.update { it.copy(isSettingsSheetOpen = true) }
     }
@@ -397,11 +448,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 openPaperMessageId = messageId,
-                openScienceMessageId = null,
                 openDevMessageId = null,
-                openOfficeMessageId = null,
-                standaloneOfficeDoc = null,
-                officeUndoStack = emptyList()
             )
         }
     }
@@ -410,222 +457,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(openPaperMessageId = null) }
     }
 
-    fun openScienceReader(messageId: String) {
-        _uiState.update {
-            it.copy(
-                openScienceMessageId = messageId,
-                openPaperMessageId = null,
-                openDevMessageId = null,
-                openOfficeMessageId = null,
-                standaloneOfficeDoc = null,
-                officeUndoStack = emptyList()
-            )
-        }
-    }
-
-    fun closeScienceReader() {
-        _uiState.update { it.copy(openScienceMessageId = null) }
-    }
-
     fun openDevIde(messageId: String) {
         _uiState.update {
             it.copy(
                 openDevMessageId = messageId,
                 openPaperMessageId = null,
-                openScienceMessageId = null,
-                openOfficeMessageId = null,
-                standaloneOfficeDoc = null,
-                officeUndoStack = emptyList()
             )
         }
     }
 
     fun closeDevIde() {
         _uiState.update { it.copy(openDevMessageId = null) }
-    }
-
-    fun openOfficeHub() {
-        _uiState.update { it.copy(isOfficeHubOpen = true) }
-    }
-
-    fun dismissOfficeHub() {
-        _uiState.update { it.copy(isOfficeHubOpen = false) }
-    }
-
-    fun openOfficeStudio(messageId: String) {
-        _uiState.update {
-            it.copy(
-                openOfficeMessageId = messageId,
-                standaloneOfficeDoc = null,
-                officeUndoStack = emptyList(),
-                isOfficeHubOpen = false,
-                isOfficeAiBusy = false,
-                openPaperMessageId = null,
-                openScienceMessageId = null,
-                openDevMessageId = null
-            )
-        }
-    }
-
-    fun openBlankOfficeDocument(type: OfficeDocType) {
-        val isArabic = _uiState.value.preferences.language == AppLanguage.ARABIC
-        val blank = OfficeStudioBuilder.buildBlankDocument(type, isArabic)
-        _uiState.update {
-            it.copy(
-                standaloneOfficeDoc = blank,
-                openOfficeMessageId = null,
-                officeUndoStack = emptyList(),
-                isOfficeHubOpen = false,
-                isOfficeAiBusy = false,
-                openPaperMessageId = null,
-                openScienceMessageId = null,
-                openDevMessageId = null
-            )
-        }
-    }
-
-    fun launchOfficeTemplate(prompt: String) {
-        _uiState.update { it.copy(isOfficeHubOpen = false) }
-        sendStarterPrompt(prompt)
-    }
-
-    fun closeOfficeStudio() {
-        _uiState.update {
-            it.copy(
-                openOfficeMessageId = null,
-                standaloneOfficeDoc = null,
-                officeUndoStack = emptyList(),
-                isOfficeAiBusy = false
-            )
-        }
-    }
-
-    fun updateActiveOfficeDocument(
-        updated: OfficeWorkspaceDocument,
-        pushUndo: Boolean = false
-    ) {
-        val state = _uiState.value
-        val previous = state.activeOfficeDocument
-        val nextStack = if (pushUndo && previous != null && previous != updated) {
-            (state.officeUndoStack + previous).takeLast(12)
-        } else {
-            state.officeUndoStack
-        }
-        val msgId = state.openOfficeMessageId
-        if (msgId != null) {
-            _uiState.update { s ->
-                val updater: (ChatMessage) -> ChatMessage = { msg ->
-                    if (msg.id == msgId) {
-                        msg.copy(
-                            officeDocument = updated,
-                            headerTitle = updated.title
-                        )
-                    } else {
-                        msg
-                    }
-                }
-                if (s.isGhostMode) {
-                    s.copy(
-                        ghostMessages = s.ghostMessages.map(updater),
-                        officeUndoStack = nextStack
-                    )
-                } else {
-                    s.copy(
-                        sessions = s.sessions.map { session ->
-                            if (session.id == s.activeSessionId) {
-                                session.copy(messages = session.messages.map(updater))
-                            } else {
-                                session
-                            }
-                        },
-                        officeUndoStack = nextStack
-                    )
-                }
-            }
-        } else if (state.standaloneOfficeDoc != null) {
-            _uiState.update {
-                it.copy(
-                    standaloneOfficeDoc = updated,
-                    officeUndoStack = nextStack
-                )
-            }
-        }
-    }
-
-    fun undoActiveOfficeDocument() {
-        val state = _uiState.value
-        val restored = state.officeUndoStack.lastOrNull() ?: return
-        val remaining = state.officeUndoStack.dropLast(1)
-        val msgId = state.openOfficeMessageId
-        if (msgId != null) {
-            _uiState.update { s ->
-                val updater: (ChatMessage) -> ChatMessage = { msg ->
-                    if (msg.id == msgId) {
-                        msg.copy(officeDocument = restored, headerTitle = restored.title)
-                    } else {
-                        msg
-                    }
-                }
-                if (s.isGhostMode) {
-                    s.copy(
-                        ghostMessages = s.ghostMessages.map(updater),
-                        officeUndoStack = remaining
-                    )
-                } else {
-                    s.copy(
-                        sessions = s.sessions.map { session ->
-                            if (session.id == s.activeSessionId) {
-                                session.copy(messages = session.messages.map(updater))
-                            } else {
-                                session
-                            }
-                        },
-                        officeUndoStack = remaining
-                    )
-                }
-            }
-        } else if (state.standaloneOfficeDoc != null) {
-            _uiState.update {
-                it.copy(
-                    standaloneOfficeDoc = restored,
-                    officeUndoStack = remaining
-                )
-            }
-        }
-    }
-
-    fun runOfficeAiCommand(instruction: String) {
-        val trimmed = instruction.trim()
-        if (trimmed.isEmpty() || _uiState.value.isOfficeAiBusy) return
-        val currentDoc = _uiState.value.activeOfficeDocument ?: return
-        _uiState.update { it.copy(isOfficeAiBusy = true) }
-        viewModelScope.launch {
-            try {
-                val latestDoc = _uiState.value.activeOfficeDocument ?: currentDoc
-                val (updated, summaryMsg) = replyRepository.applyOfficeAiEdit(latestDoc, trimmed)
-                updateActiveOfficeDocument(updated, pushUndo = true)
-                _uiState.update {
-                    it.copy(
-                        isOfficeAiBusy = false,
-                        statusBannerMessage = summaryMsg
-                    )
-                }
-            } catch (e: TimeoutCancellationException) {
-                AppLog.e("ChatViewModel", "Office AI edit timed out", e)
-                val msg = GeminiAiErrorMapper.formatUserMessage(e, currentDoc.isArabic)
-                _uiState.update { it.copy(isOfficeAiBusy = false, statusBannerMessage = msg) }
-            } catch (e: CancellationException) {
-                _uiState.update { it.copy(isOfficeAiBusy = false) }
-                throw e
-            } catch (e: Exception) {
-                AppLog.e("ChatViewModel", "Office AI edit failed", e)
-                if (e !is GeminiRateLimitException && e !is InputTooLargeException) {
-                    CrashlyticsReporter.recordNonFatal("gemini_office_edit", e)
-                }
-                val msg = GeminiAiErrorMapper.formatUserMessage(e, currentDoc.isArabic)
-                _uiState.update { it.copy(isOfficeAiBusy = false, statusBannerMessage = msg) }
-            }
-        }
     }
 
     fun selectDevFile(messageId: String, path: String) {
@@ -1041,12 +883,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 pendingFiles = emptyList(),
                 inputText = "",
                 openPaperMessageId = null,
-                openScienceMessageId = null,
                 openDevMessageId = null,
-                openOfficeMessageId = null,
-                standaloneOfficeDoc = null,
-                officeUndoStack = emptyList(),
-                isOfficeAiBusy = false,
                 playingPaperMessageId = null,
                 playingParagraphIndex = -1,
                 speakingMessageId = null,
@@ -1072,12 +909,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 inputText = "",
                 drawerSearchQuery = "",
                 openPaperMessageId = null,
-                openScienceMessageId = null,
                 openDevMessageId = null,
-                openOfficeMessageId = null,
-                standaloneOfficeDoc = null,
-                officeUndoStack = emptyList(),
-                isOfficeAiBusy = false,
                 playingPaperMessageId = null,
                 playingParagraphIndex = -1,
                 speakingMessageId = null,
@@ -1098,12 +930,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 streamingMessageId = null,
                 drawerSearchQuery = "",
                 openPaperMessageId = null,
-                openScienceMessageId = null,
                 openDevMessageId = null,
-                openOfficeMessageId = null,
-                standaloneOfficeDoc = null,
-                officeUndoStack = emptyList(),
-                isOfficeAiBusy = false,
                 playingPaperMessageId = null,
                 playingParagraphIndex = -1,
                 speakingMessageId = null,
@@ -1121,10 +948,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 sessions = remaining,
                 activeSessionId = if (deletedActive) null else state.activeSessionId,
                 openPaperMessageId = if (deletedActive) null else state.openPaperMessageId,
-                openScienceMessageId = if (deletedActive) null else state.openScienceMessageId,
                 openDevMessageId = if (deletedActive) null else state.openDevMessageId,
-                openOfficeMessageId = if (deletedActive) null else state.openOfficeMessageId,
-                officeUndoStack = if (deletedActive) emptyList() else state.officeUndoStack,
                 playingPaperMessageId = if (deletedActive) null else state.playingPaperMessageId,
                 playingParagraphIndex = if (deletedActive) -1 else state.playingParagraphIndex,
                 transferSessionId = if (state.transferSessionId == sessionId) null else state.transferSessionId
@@ -1143,12 +967,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 streamingMessageId = null,
                 drawerSearchQuery = "",
                 openPaperMessageId = null,
-                openScienceMessageId = null,
                 openDevMessageId = null,
-                openOfficeMessageId = null,
-                standaloneOfficeDoc = null,
-                officeUndoStack = emptyList(),
-                isOfficeAiBusy = false,
                 playingPaperMessageId = null,
                 playingParagraphIndex = -1,
                 speakingMessageId = null,
@@ -1188,7 +1007,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun sendStarterPrompt(prompt: String) {
         _uiState.update {
             it.copy(
-                isAttachmentSheetOpen = false,
                 isArtifactsSheetOpen = false,
                 selectedArtifact = null
             )
@@ -1533,8 +1351,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val replyTimestamp = System.currentTimeMillis()
                 val devEditSteps = reply.devProject?.editSteps.orEmpty()
-                val officeBuildSteps = reply.officeDocument?.buildSteps.orEmpty()
-                val liveSteps = if (devEditSteps.isNotEmpty()) devEditSteps else officeBuildSteps
+                val liveSteps = devEditSteps
                 val initialAssistantMessage = ChatMessage(
                     id = assistantMsgId,
                     role = ChatRole.ASSISTANT,
@@ -1553,7 +1370,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val fullText = reply.text
                 val hasTextToStream = !insertedLiveBubble &&
                     (fullText.isNotBlank() || liveSteps.isNotEmpty()) &&
-                    reply.sciencePaper == null &&
                     reply.storyPaper == null &&
                     reply.generatedImage == null &&
                     reply.marketChart == null &&
@@ -1616,7 +1432,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
 
-                    // 1) Stream live file-by-file Dev Agent or Office Studio build steps
+                    // 1) Stream live file-by-file Dev Agent build steps
                     if (liveSteps.isNotEmpty()) {
                         val completed = mutableListOf<String>()
                         liveSteps.forEach { stepLabel ->
@@ -1627,7 +1443,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                             }
                             val isFileOp = stepLabel.startsWith("Editing ") || stepLabel.startsWith("Creating ")
-                            delay(if (reply.officeDocument != null) 310L else if (isFileOp) 460L else 320L)
+                            delay(if (isFileOp) 460L else 320L)
                             completed += stepLabel
                         }
                         updateStreamingMessage { msg ->
@@ -1657,7 +1473,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val assistantMessage = initialAssistantMessage.copy(
                     text = fullText,
                     timestampMillis = System.currentTimeMillis(),
-                    sciencePaper = reply.sciencePaper,
                     storyPaper = reply.storyPaper,
                     marketChart = reply.marketChart,
                     devProject = reply.devProject,
@@ -1667,8 +1482,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     generatedFiles = reply.generatedFiles,
                     shoppingResults = reply.shoppingResults,
                     sellerListing = reply.sellerListing,
-                    knowledgePanel = reply.knowledgePanel,
-                    officeDocument = reply.officeDocument
+                    knowledgePanel = reply.knowledgePanel
                 )
                 val replaceExisting = hasTextToStream || insertedLiveBubble
                 _uiState.update { state ->
@@ -1709,8 +1523,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching {
                     preferencesRepository.incrementUsage(
                         messages = 1,
-                        research = if (reply.replyMode == ReplyMode.SCIENCE || reply.replyMode == ReplyMode.MARKET || reply.replyMode == ReplyMode.KNOWLEDGE) 1 else 0,
-                        devBuilds = if (reply.replyMode == ReplyMode.DEV_AGENT || reply.replyMode == ReplyMode.OFFICE_STUDIO) 1 else 0,
+                        research = if (reply.replyMode == ReplyMode.MARKET || reply.replyMode == ReplyMode.KNOWLEDGE) 1 else 0,
+                        devBuilds = if (reply.replyMode == ReplyMode.DEV_AGENT) 1 else 0,
                         voiceMinutes = if (isVoiceTurn) 1 else 0,
                         images = if (reply.replyMode == ReplyMode.IMAGE_GEN || reply.generatedImage != null) 1 else 0
                     )
@@ -2066,8 +1880,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val u = p.usage
         val plan = p.plan
         return u.messagesToday >= plan.dailyMessages ||
-            (mode in setOf(ReplyMode.SCIENCE, ReplyMode.MARKET, ReplyMode.KNOWLEDGE) && u.researchToday >= plan.dailyResearch) ||
-            (mode in setOf(ReplyMode.DEV_AGENT, ReplyMode.OFFICE_STUDIO) && u.devBuildsToday >= plan.dailyDevBuilds) ||
+            (mode in setOf(ReplyMode.MARKET, ReplyMode.KNOWLEDGE) && u.researchToday >= plan.dailyResearch) ||
+            (mode == ReplyMode.DEV_AGENT && u.devBuildsToday >= plan.dailyDevBuilds) ||
             ((image || mode == ReplyMode.IMAGE_GEN) && u.imagesToday >= plan.dailyImages) ||
             (isVoice && u.voiceMinutesToday >= plan.dailyVoiceMinutes)
     }
@@ -2144,7 +1958,6 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 isAccountSheetOpen = false,
                 isSettingsSheetOpen = false,
                 isArtifactsSheetOpen = false,
-                isOfficeHubOpen = false,
                 isVoiceModeOpen = false,
                 isGenerating = false,
                 streamingMessageId = null,
@@ -2159,6 +1972,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun completeAccountDeletionReset() {
         replyJob?.cancel()
+        historyLoadJob?.cancel()
+        historyOwner.value?.let { uid -> viewModelScope.launch { chatHistoryStore.clear(uid) } }
+        historyOwner.value = null
         _uiState.update {
             ChatUiState(
                 hasLoadedPreferences = true,
@@ -2171,5 +1987,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             preferencesRepository.updateConnectedStore(name, platform, url)
         }
+    }
+
+    private companion object {
+        const val HISTORY_SAVE_DEBOUNCE_MS = 600L
     }
 }

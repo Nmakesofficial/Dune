@@ -29,6 +29,7 @@ import com.example.data.SymphonyPrompt
 import com.example.security.AccountApprovalStatus
 import com.example.security.AccountDeletionOutcome
 import com.example.security.AdminViewModel
+import com.example.security.ApprovalCache
 import com.example.security.AuthenticatedUserInfo
 import com.example.security.CrashlyticsReporter
 import com.example.security.EmailAuthController
@@ -42,6 +43,7 @@ import com.example.ui.screens.DuneLoginScreen
 import com.example.ui.theme.DuneTheme
 import com.example.ui.theme.resolveIsDarkTheme
 import com.example.viewmodel.ChatViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
@@ -92,6 +94,11 @@ class MainActivity : FragmentActivity() {
             ) {
                 val appScope = rememberCoroutineScope()
                 val securityScopeKey = firebaseUser?.uid ?: "guest"
+
+                // Chats belong to the signed-in account: load them per uid, clear them on sign-out / switch.
+                LaunchedEffect(firebaseUser?.uid) {
+                    chatViewModel.onAuthUserChanged(firebaseUser?.uid)
+                }
 
                 // Mirror the real account into the local display profile whenever the user changes.
                 LaunchedEffect(firebaseUser?.uid) {
@@ -193,8 +200,48 @@ class MainActivity : FragmentActivity() {
                                 }
                             }
 
+                            // Remember a successful approval so later launches/logins open the app immediately
+                            // instead of replaying the "verify / checking status" screen. The live observer still
+                            // locks the app right away if the account is later suspended, rejected or deleted.
+                            LaunchedEffect(adminState.ownAccount?.status, adminState.isVerifiedAdmin, adminState.isRecordDeleted) {
+                                val uid = firebaseUser?.uid
+                                when {
+                                    adminState.isVerifiedAdmin -> ApprovalCache.remember(applicationContext, uid, true)
+                                    adminState.ownAccount != null ->
+                                        ApprovalCache.remember(
+                                            applicationContext,
+                                            uid,
+                                            adminState.ownAccount?.status == AccountApprovalStatus.APPROVED
+                                        )
+                                    adminState.isRecordDeleted -> ApprovalCache.remember(applicationContext, uid, false)
+                                }
+                            }
+
+                            // Pick up the e-mail verification automatically (reload() does not trigger the auth
+                            // listener), so people don't have to leave and re-enter the app or tap Refresh.
+                            LaunchedEffect(firebaseUser?.uid, adminState.signedInUser?.emailVerified) {
+                                if (adminState.signedInUser?.emailVerified == false) {
+                                    while (true) {
+                                        delay(4_000)
+                                        EmailAuthController.reloadCurrentUser()
+                                        val refreshed = authProvider.currentUser()
+                                        if (refreshed?.emailVerified == true) {
+                                            adminViewModel.onAuthUserChanged(refreshed)
+                                            break
+                                        }
+                                    }
+                                }
+                            }
+
+                            val optimisticallyApproved = firebaseUser?.emailVerified == true &&
+                                ApprovalCache.isKnownApproved(applicationContext, firebaseUser?.uid) &&
+                                adminState.ownAccount == null &&
+                                !adminState.isRecordDeleted &&
+                                adminState.errorMessage == null
+
                             val requiresApprovalGate = firebaseUser != null &&
                                 !adminState.isVerifiedAdmin &&
+                                !optimisticallyApproved &&
                                 (
                                     adminState.isLoading ||
                                         adminState.isRecordDeleted ||

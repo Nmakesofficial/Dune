@@ -249,6 +249,9 @@ object GeminiAiErrorMapper {
                     InputTooLargeException.Kind.FILE ->
                         if (isArabic) "نص الملفات المرفقة كبير جداً (الحد الأقصى ${InputLimits.MAX_FILE_SNIPPET_CHARS} حرف). يرجى إرفاق ملف أصغر."
                         else "The attached file text is too large (max ${InputLimits.MAX_FILE_SNIPPET_CHARS} characters). Please attach a smaller file."
+                    InputTooLargeException.Kind.VIDEO ->
+                        if (isArabic) "الفيديو المرفق كبير جداً. أرفق مقطعاً أقصر (الحد الأقصى 14 ميغابايت إجمالاً وفيديوهان كحد أقصى)."
+                        else "The attached video is too large. Attach a shorter clip (max 14 MB in total, up to 2 videos)."
                 }
             }
             GeminiErrorCategory.TIMEOUT,

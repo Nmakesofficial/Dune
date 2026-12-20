@@ -96,9 +96,6 @@
     <string name="artifacts_subtitle">مساحات العمل والأدوات</string>
     <string name="artifacts_empty_detail">لا يوجد شيء محفوظ في %1$s بعد. ابدأ محادثة لإعداد أول عنصر.</string>
     <string name="artifacts_start_chat">ابدأ في المحادثة</string>
-    <string name="artifact_office">المكتب</string>
-    <string name="artifact_office_desc">مساحات Docs و Sheets و Slides</string>
-    <string name="artifact_office_prompt">أنشئ مستند تقرير تنفيذي منسق</string>
     <string name="artifact_automation">الأتمتة</string>
     <string name="artifact_automation_desc">سير عمل متكرر ومشغّلات تلقائية</string>
     <string name="artifact_automation_prompt">ساعدني في تصميم سير أتمتة يومي بسيط</string>
@@ -147,9 +144,7 @@
     <string name="reply_header_thinking_ar">Dune، تفكير عميق</string>
 
     <!-- Reply modes & Markdown -->
-    <string name="mode_science">بحث علمي</string>
     <string name="mode_paper">ورقة</string>
-    <string name="placeholder_science">ابحث عن عيّنة أو موضوع علمي…</string>
     <string name="placeholder_paper">اكتب قصة أو فصلاً أو ورقة…</string>
     <string name="code_copy">نسخ</string>
     <string name="code_copied">تم النسخ</string>
@@ -158,13 +153,6 @@
     <!-- Group Project -->
 
     <!-- Scientific Paper / Specimen Search -->
-    <string name="science_tap_pin_hint">اضغط على النقاط 01–04 لاستعراض التفاصيل</string>
-    <string name="science_expand">عرض الورقة كاملة</string>
-    <string name="science_open_source">فتح المصدر</string>
-    <string name="science_live_badge">بحث ويكيبيديا مباشر</string>
-    <string name="science_offline_badge">معاينة عيّنة دون اتصال · اتصل بالإنترنت للبحث المباشر</string>
-    <string name="science_references_title">المراجع</string>
-    <string name="science_diagram_caption">رسم تخطيطي متجه للعيّنة (عند عدم الاتصال)</string>
     <string name="cd_share_paper">مشاركة</string>
     <string name="cd_expand_paper">فتح بملء الشاشة</string>
 
@@ -189,8 +177,10 @@
     <string name="composer_add_photos_files">إضافة صور وملفات</string>
     <string name="composer_agent_mode">وضع الوكيل</string>
     <string name="composer_use_connectors">استخدام الروابط</string>
-    <string name="composer_deep_research">بحث عميق</string>
     <string name="composer_create_image">إنشاء صورة</string>
+    <string name="composer_photos_videos">صور وفيديو</string>
+    <string name="composer_files">ملفات</string>
+    <string name="composer_ai_task">مهمة AI</string>
     <string name="composer_more">المزيد</string>
     <string name="composer_paper_writer">قصة وورقة</string>
     <string name="composer_voice_mode">الوضع الصوتي</string>

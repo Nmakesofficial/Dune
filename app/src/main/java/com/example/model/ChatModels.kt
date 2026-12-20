@@ -94,15 +94,13 @@ enum class MessageFeedback {
 
 enum class ReplyMode {
     CHAT,
-    SCIENCE,
     PAPER,
     MARKET,
     DEV_AGENT,
     IMAGE_GEN,
     SHOPPING,
     SELLER_STUDIO,
-    KNOWLEDGE,
-    OFFICE_STUDIO
+    KNOWLEDGE
 }
 
 enum class KnowledgeCategory {
@@ -184,7 +182,6 @@ enum class HighlightTone {
 }
 
 enum class ArtifactCategory {
-    OFFICE,
     AUTOMATION,
     DESIGN_3D,
     LIBRARY,
@@ -218,34 +215,6 @@ enum class MarketSignal {
     HOLD,
     WATCH
 }
-
-@Immutable
-data class SpecimenPin(
-    val index: Int,
-    val code: String,
-    val xFraction: Float,
-    val yFraction: Float,
-    val label: String,
-    val heading: String,
-    val detail: String
-)
-
-@Immutable
-data class SciencePaperData(
-    val indexLabel: String,
-    val specimenCode: String,
-    val headlinePrimary: String,
-    val headlineSecondary: String,
-    val abstractText: String,
-    val imageUrl: String? = null,
-    val imageCaption: String = "",
-    val sourceTitle: String = "",
-    val sourceUrl: String? = null,
-    val isLiveSearch: Boolean = false,
-    val isArabic: Boolean = false,
-    val pins: List<SpecimenPin> = emptyList(),
-    val references: List<String> = emptyList()
-)
 
 @Immutable
 data class PaperParagraph(
@@ -533,7 +502,6 @@ data class ChatMessage(
     val thinkingNotes: ThinkingNotes? = null,
     val feedback: MessageFeedback = MessageFeedback.NONE,
     val replyMode: ReplyMode = ReplyMode.CHAT,
-    val sciencePaper: SciencePaperData? = null,
     val storyPaper: StoryPaperData? = null,
     val marketChart: MarketChartData? = null,
     val devProject: DevAgentProject? = null,
@@ -544,7 +512,6 @@ data class ChatMessage(
     val shoppingResults: ShoppingResultsData? = null,
     val sellerListing: SellerListingData? = null,
     val knowledgePanel: KnowledgePanelData? = null,
-    val officeDocument: OfficeWorkspaceDocument? = null,
     val isFailed: Boolean = false
 ) {
     val allImageUris: List<String>
@@ -637,20 +604,13 @@ data class ChatUiState(
     val isVoiceModeOpen: Boolean = false,
     val voiceState: VoiceSessionState = VoiceSessionState.Idle,
     val availableSystemVoices: List<SystemVoiceOption> = emptyList(),
-    val isAttachmentSheetOpen: Boolean = false,
     val isSettingsSheetOpen: Boolean = false,
     val isAccountSheetOpen: Boolean = false,
     val isArtifactsSheetOpen: Boolean = false,
     val isConnectorsPopoverOpen: Boolean = false,
     val transferSessionId: String? = null,
     val openPaperMessageId: String? = null,
-    val openScienceMessageId: String? = null,
     val openDevMessageId: String? = null,
-    val openOfficeMessageId: String? = null,
-    val standaloneOfficeDoc: OfficeWorkspaceDocument? = null,
-    val officeUndoStack: List<OfficeWorkspaceDocument> = emptyList(),
-    val isOfficeHubOpen: Boolean = false,
-    val isOfficeAiBusy: Boolean = false,
     val wishlist: List<WishlistItem> = emptyList(),
     val selectedArtifact: ArtifactCategory? = null,
     val drawerSearchQuery: String = "",
@@ -688,17 +648,8 @@ data class ChatUiState(
     val openPaperMessage: ChatMessage?
         get() = openPaperMessageId?.let { id -> activeMessages.firstOrNull { it.id == id } }
 
-    val openScienceMessage: ChatMessage?
-        get() = openScienceMessageId?.let { id -> activeMessages.firstOrNull { it.id == id } }
-
     val openDevMessage: ChatMessage?
         get() = openDevMessageId?.let { id -> activeMessages.firstOrNull { it.id == id } }
-
-    val openOfficeMessage: ChatMessage?
-        get() = openOfficeMessageId?.let { id -> activeMessages.firstOrNull { it.id == id } }
-
-    val activeOfficeDocument: OfficeWorkspaceDocument?
-        get() = openOfficeMessage?.officeDocument ?: standaloneOfficeDoc
 
     val hasMessages: Boolean
         get() = activeMessages.isNotEmpty()

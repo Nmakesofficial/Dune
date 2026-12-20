@@ -34,7 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -67,13 +67,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
+import com.example.ui.theme.appStringResource as stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -96,8 +97,7 @@ private val OnlineGreenDot = Color(0xFF22C55E)
 
 private enum class ComposerMenuPage {
     MAIN,
-    CONNECTORS,
-    MORE
+    CONNECTORS
 }
 
 @Composable
@@ -517,35 +517,28 @@ fun InConversationConnectorsPopup(
 }
 
 /**
- * Floating sleek rounded Composer Controls ("More") popup anchored right above the
- * composer controls button inside the text box, matching the reference card layout:
- * - Add photos & files
- * - (divider)
- * - Agent mode
- * - Use connectors  > (inline submenu with live Switch toggles + Toggle all!)
- * - Deep research
+ * Floating rounded composer controls popup anchored above the composer controls button:
+ * - Two quick cards side by side: Photos & videos | Files (each opens its system picker directly)
+ * - Use connectors card (opens the inline connectors page with live Switch toggles)
+ * - Agent mode card
  * - Create image
- * - More  > (Story & paper, Voice mode, App settings)
+ * - AI task (bread icon)
  */
 @Composable
 fun ComposerControlsPopup(
-    replyMode: ReplyMode,
     isAgentModeEnabled: Boolean,
     isCreateImageMode: Boolean,
     activeConnectorIds: Set<String>,
     isGoogleWorkspaceAuthorized: Boolean = false,
     onConnectGoogleWorkspace: () -> Unit = {},
     onDismiss: () -> Unit,
-    onAddPhotosAndFiles: () -> Unit,
+    onPickPhotosAndVideos: () -> Unit,
+    onPickFiles: () -> Unit,
     onToggleAgentMode: () -> Unit,
-    onToggleDeepResearch: () -> Unit,
     onToggleCreateImage: () -> Unit,
     onToggleConnector: (String) -> Unit,
     onToggleAllConnectors: () -> Unit,
-    onTogglePaperMode: () -> Unit,
-    onOpenOfficeStudio: () -> Unit = {},
-    onOpenVoiceMode: () -> Unit,
-    onOpenAppSettings: () -> Unit
+    onOpenAiTask: () -> Unit
 ) {
     val soft = rememberSoftPremiumTokens()
     val colors = DuneTheme.colors
@@ -601,50 +594,51 @@ fun ComposerControlsPopup(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            ComposerMenuActionRow(
-                                label = stringResource(R.string.composer_add_photos_files),
-                                fontFamily = uiFont,
-                                isActive = false,
-                                activeBg = activeRowBg,
-                                tag = "menu_item_add_photos",
-                                leadingIcon = { tint ->
-                                    PaperclipAttachIcon(tint = tint, modifier = Modifier.size(19.dp))
-                                },
-                                onClick = {
-                                    onDismiss()
-                                    onAddPhotosAndFiles()
-                                }
-                            )
-
-                            HorizontalDivider(
-                                color = borderColor.copy(alpha = 0.85f),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-
-                            ComposerMenuActionRow(
-                                label = stringResource(R.string.composer_agent_mode),
-                                fontFamily = uiFont,
-                                isActive = isAgentModeEnabled,
-                                activeBg = activeRowBg,
-                                tag = "menu_item_agent_mode",
-                                leadingIcon = { tint ->
-                                    ThinAgentModeIcon(tint = tint, modifier = Modifier.size(19.dp))
-                                },
-                                onClick = {
-                                    onToggleAgentMode()
-                                    onDismiss()
-                                }
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ComposerQuickCard(
+                                    label = stringResource(R.string.composer_photos_videos),
+                                    fontFamily = uiFont,
+                                    tag = "menu_item_photos_videos",
+                                    leadingIcon = { tint ->
+                                        Icon(
+                                            imageVector = Icons.Outlined.PhotoLibrary,
+                                            contentDescription = null,
+                                            tint = tint,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onDismiss()
+                                        onPickPhotosAndVideos()
+                                    }
+                                )
+                                ComposerQuickCard(
+                                    label = stringResource(R.string.composer_files),
+                                    fontFamily = uiFont,
+                                    tag = "menu_item_files",
+                                    leadingIcon = { tint ->
+                                        PaperclipAttachIcon(tint = tint, modifier = Modifier.size(21.dp))
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onDismiss()
+                                        onPickFiles()
+                                    }
+                                )
+                            }
 
                             val connectedCount = activeConnectorIds.size
-                            ComposerMenuActionRow(
+                            ComposerWideCard(
                                 label = stringResource(R.string.composer_use_connectors),
                                 fontFamily = uiFont,
                                 isActive = false,
-                                activeBg = activeRowBg,
                                 tag = "menu_item_use_connectors",
                                 leadingIcon = { tint ->
                                     ThinConnectorsIcon(tint = tint, modifier = Modifier.size(19.dp))
@@ -682,73 +676,56 @@ fun ComposerControlsPopup(
                                 onClick = { currentPage = ComposerMenuPage.CONNECTORS }
                             )
 
-                            ComposerMenuActionRow(
-                                label = stringResource(R.string.composer_deep_research),
+                            ComposerWideCard(
+                                label = stringResource(R.string.composer_agent_mode),
                                 fontFamily = uiFont,
-                                isActive = replyMode == ReplyMode.SCIENCE,
-                                activeBg = activeRowBg,
-                                tag = "menu_item_deep_research",
+                                isActive = isAgentModeEnabled,
+                                tag = "menu_item_agent_mode",
                                 leadingIcon = { tint ->
-                                    ThinDeepResearchIcon(tint = tint, modifier = Modifier.size(19.dp))
+                                    ThinAgentModeIcon(tint = tint, modifier = Modifier.size(19.dp))
                                 },
                                 onClick = {
-                                    onToggleDeepResearch()
+                                    onToggleAgentMode()
                                     onDismiss()
                                 }
                             )
 
-                            ComposerMenuActionRow(
-                                label = stringResource(R.string.composer_create_image),
-                                fontFamily = uiFont,
-                                isActive = isCreateImageMode,
-                                activeBg = activeRowBg,
-                                tag = "menu_item_create_image",
-                                leadingIcon = { tint ->
-                                    ThinCreateImageIcon(tint = tint, modifier = Modifier.size(19.dp))
-                                },
-                                onClick = {
-                                    onToggleCreateImage()
-                                    onDismiss()
-                                }
+                            HorizontalDivider(
+                                color = borderColor.copy(alpha = 0.85f),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                             )
 
-                            ComposerMenuActionRow(
-                                label = if (isRtl) "استوديو Office" else "Office Studio",
-                                fontFamily = uiFont,
-                                isActive = replyMode == ReplyMode.OFFICE_STUDIO,
-                                activeBg = activeRowBg,
-                                tag = "menu_item_office_studio",
-                                leadingIcon = { tint ->
-                                    Icon(
-                                        imageVector = Icons.Outlined.Description,
-                                        contentDescription = null,
-                                        tint = tint,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                },
-                                onClick = {
-                                    onDismiss()
-                                    onOpenOfficeStudio()
-                                }
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                ComposerMenuActionRow(
+                                    label = stringResource(R.string.composer_create_image),
+                                    fontFamily = uiFont,
+                                    isActive = isCreateImageMode,
+                                    activeBg = activeRowBg,
+                                    tag = "menu_item_create_image",
+                                    leadingIcon = { tint ->
+                                        ThinCreateImageIcon(tint = tint, modifier = Modifier.size(19.dp))
+                                    },
+                                    onClick = {
+                                        onToggleCreateImage()
+                                        onDismiss()
+                                    }
+                                )
 
-                            ComposerMenuActionRow(
-                                label = stringResource(R.string.composer_more),
-                                fontFamily = uiFont,
-                                isActive = false,
-                                activeBg = activeRowBg,
-                                tag = "menu_item_more",
-                                leadingIcon = { tint ->
-                                    ThinMoreDotsIcon(tint = tint, modifier = Modifier.size(19.dp))
-                                },
-                                trailing = {
-                                    ThinChevronEndIcon(
-                                        tint = colors.muted,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                },
-                                onClick = { currentPage = ComposerMenuPage.MORE }
-                            )
+                                ComposerMenuActionRow(
+                                    label = stringResource(R.string.composer_ai_task),
+                                    fontFamily = uiFont,
+                                    isActive = false,
+                                    activeBg = activeRowBg,
+                                    tag = "menu_item_ai_task",
+                                    leadingIcon = { tint ->
+                                        BreadIcon(tint = tint, modifier = Modifier.size(19.dp))
+                                    },
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenAiTask()
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -844,93 +821,126 @@ fun ComposerControlsPopup(
                         }
                     }
 
-                    ComposerMenuPage.MORE -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable(role = Role.Button) {
-                                        currentPage = ComposerMenuPage.MAIN
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                ThinChevronStartIcon(
-                                    tint = colors.primaryInk,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.composer_more),
-                                    style = MaterialTheme.typography.titleSmall.copy(
-                                        fontFamily = uiFont,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 14.5.sp
-                                    ),
-                                    color = colors.headingInk
-                                )
-                            }
-
-                            HorizontalDivider(
-                                color = borderColor.copy(alpha = 0.8f),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-
-                            ComposerMenuActionRow(
-                                label = stringResource(R.string.composer_paper_writer),
-                                fontFamily = uiFont,
-                                isActive = replyMode == ReplyMode.PAPER,
-                                activeBg = activeRowBg,
-                                tag = "menu_more_paper",
-                                leadingIcon = { tint ->
-                                    ThinPaperIcon(tint = tint, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    onTogglePaperMode()
-                                    onDismiss()
-                                }
-                            )
-
-                            ComposerMenuActionRow(
-                                label = stringResource(R.string.composer_voice_mode),
-                                fontFamily = uiFont,
-                                isActive = false,
-                                activeBg = activeRowBg,
-                                tag = "menu_more_voice",
-                                leadingIcon = { tint ->
-                                    VoiceWaveIcon(tint = tint, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    onDismiss()
-                                    onOpenVoiceMode()
-                                }
-                            )
-
-                            ComposerMenuActionRow(
-                                label = stringResource(R.string.composer_app_settings),
-                                fontFamily = uiFont,
-                                isActive = false,
-                                activeBg = activeRowBg,
-                                tag = "menu_more_settings",
-                                leadingIcon = { tint ->
-                                    ThinSettingsIcon(tint = tint, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    onDismiss()
-                                    onOpenAppSettings()
-                                }
-                            )
-                        }
-                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ComposerQuickCard(
+    label: String,
+    fontFamily: FontFamily,
+    tag: String,
+    leadingIcon: @Composable (Color) -> Unit,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val soft = rememberSoftPremiumTokens()
+    val colors = DuneTheme.colors
+    val ink = colors.primaryInk.copy(alpha = 0.92f)
+    val shape = RoundedCornerShape(16.dp)
+
+    Column(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .height(80.dp)
+            .clip(shape)
+            .background(soft.subtleFill)
+            .border(1.dp, soft.hairline, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp)
+            .testTag(tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier.size(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            leadingIcon(ink)
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontFamily = fontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+                textDirection = TextDirection.Content
+            ),
+            color = ink,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ComposerWideCard(
+    label: String,
+    fontFamily: FontFamily,
+    isActive: Boolean,
+    tag: String,
+    leadingIcon: @Composable (Color) -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit
+) {
+    val soft = rememberSoftPremiumTokens()
+    val colors = DuneTheme.colors
+    val ink = if (isActive) colors.headingInk else colors.primaryInk.copy(alpha = 0.92f)
+    val accent = if (colors.isDark) colors.accentSand else colors.heroLogo
+    val borderTint by animateColorAsState(
+        targetValue = if (isActive) accent.copy(alpha = 0.55f) else soft.hairline,
+        animationSpec = tween(150),
+        label = "wide_card_border"
+    )
+    val shape = RoundedCornerShape(16.dp)
+
+    Row(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .clip(shape)
+            .background(soft.subtleFill)
+            .border(1.dp, borderTint, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .semantics { selected = isActive }
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier.size(22.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            leadingIcon(ink)
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontFamily = fontFamily,
+                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = 15.sp,
+                textDirection = TextDirection.Content
+            ),
+            color = ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (trailing != null) {
+            trailing()
+        } else if (isActive) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }

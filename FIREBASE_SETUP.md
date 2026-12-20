@@ -36,7 +36,7 @@ Authentication > Sign-in method > فعّل **Google**.
 
 ## 4. Firebase AI Logic و App Check
 - Build > AI Logic: فعّل Gemini Developer API وFirebase AI Logic API.
-- يستخدم Dune حالياً `gemini-3.5-flash` للمحادثة العامة، و`gemini-3.8-flash` لمسار الردود الصوتية،
+- يستخدم Dune حالياً `gemini-helium` للمحادثة العامة ولمسار الردود الصوتية،
   و`gemini-3.5-flash-lite` للمسارات السريعة، و`gemini-3.8-flash-lite-tts` لتحويل النص إلى كلام.
 - توليد الصور يتم عبر Dune Image Engine على Cloudflare؛ راجع dune-image-engine/README.md للنشر.
 - App Check: سجّل التطبيق بمزوّد Play Integrity (يُستخدم في بناء release فقط، ويعمل مع النسخ المنشورة عبر Google Play).

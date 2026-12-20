@@ -118,15 +118,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.FileExportHelper
-import com.example.data.OfficeDocumentExporter
+import com.example.data.InputLimits
 import com.example.model.AppLanguage
 import com.example.model.AttachedUserFile
 import com.example.model.ChatMessage
 import com.example.model.WorkspaceConnector
 import com.example.model.GeneratedFileAttachment
 import com.example.model.GeneratedImagePreview
-import com.example.model.OfficeExportFormat
-import com.example.model.OfficeWorkspaceDocument
 import com.example.model.SellerListingData
 import com.example.model.VoiceSessionState
 import com.example.ui.components.AccountPage
@@ -134,7 +132,6 @@ import com.example.ui.components.ActiveConnectorsTopPill
 import com.example.ui.components.ArtifactsSheetContent
 import com.example.ui.components.AssistantTypingRow
 import com.example.ui.components.AsymmetricHamburgerIcon
-import com.example.ui.components.AttachmentSheetContent
 import com.example.ui.components.ConversationTransferSheetContent
 import com.example.ui.components.DevAgentFullScreenIde
 import com.example.ui.components.GeneratedImageArtworkCanvas
@@ -144,9 +141,6 @@ import com.example.ui.components.DuneCamelSvgHero
 import com.example.ui.components.DuneDrawerContent
 import com.example.ui.components.DuneInputBar
 import com.example.ui.components.DuneMessageItem
-import com.example.ui.components.OfficeStudioHubSheetContent
-import com.example.ui.components.OfficeStudioOverlay
-import com.example.ui.components.SciencePaperFullScreenReader
 import com.example.ui.components.SettingsPage
 import com.example.ui.components.StoryPaperFullScreenReader
 import com.example.ui.components.ThinCloseIcon
@@ -200,13 +194,6 @@ private sealed interface PendingSafExport {
         override val suggestedFileName: String,
         val content: String
     ) : PendingSafExport
-
-    data class OfficeDoc(
-        val document: OfficeWorkspaceDocument,
-        val format: OfficeExportFormat
-    ) : PendingSafExport {
-        override val suggestedFileName: String get() = document.fileNameFor(format)
-    }
 }
 
 private const val PAPER_UTTERANCE_PREFIX = "paper:"
@@ -535,21 +522,7 @@ fun DuneChatScreen(
         }
     }
 
-    // Zero-permission Android Photo Picker supporting multiple images (Play Policy compliant)
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8)
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            viewModel.onImagesSelected(uris.map { it.toString() })
-        }
-    }
-
-    // Zero-permission Android SAF multi-file picker (ZIP, PDF, TXT, Markdown, code, docs)
-    val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            val attached = uris.map { u ->
+    fun describeAttachedFile(u: Uri): AttachedUserFile {
                 var displayName = u.lastPathSegment?.substringAfterLast('/') ?: "file"
                 var sizeBytes = -1L
                 runCatching {
@@ -588,15 +561,54 @@ fun DuneChatScreen(
                     mimeType.startsWith("text/", ignoreCase = true) -> "TXT"
                     else -> "FILE"
                 }
-                AttachedUserFile(
+                return AttachedUserFile(
                     uri = u.toString(),
                     displayName = displayName,
                     mimeType = mimeType,
                     sizeBytes = sizeBytes,
                     extensionLabel = extLabel
                 )
+    }
+
+    // Zero-permission Android Photo Picker for images AND videos (Play Policy compliant).
+    // Images go through the image pipeline; videos are attached as files and sent to Gemini as inline data.
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val (videoUris, imageUris) = uris.partition { u ->
+                runCatching { appContext.contentResolver.getType(u) }
+                    .getOrNull()
+                    ?.startsWith("video/", ignoreCase = true) == true
             }
-            viewModel.onFilesSelected(attached)
+            if (imageUris.isNotEmpty()) {
+                viewModel.onImagesSelected(imageUris.map { it.toString() })
+            }
+            if (videoUris.isNotEmpty()) {
+                val videos = videoUris.map { describeAttachedFile(it) }
+                val (accepted, tooBig) = videos.partition {
+                    it.sizeBytes < 0 || it.sizeBytes <= InputLimits.MAX_VIDEO_TOTAL_BYTES
+                }
+                if (accepted.isNotEmpty()) viewModel.onFilesSelected(accepted)
+                if (tooBig.isNotEmpty()) {
+                    viewModel.showStatusBanner(
+                        if (viewModel.uiState.value.preferences.language == AppLanguage.ARABIC) {
+                            "الفيديو كبير جداً (الحد الأقصى 14 ميغابايت). اختر مقطعاً أقصر."
+                        } else {
+                            "That video is too large (max 14 MB). Pick a shorter clip."
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    // Zero-permission Android SAF multi-file picker (ZIP, PDF, TXT, Markdown, code, docs)
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.onFilesSelected(uris.map { describeAttachedFile(it) })
         }
     }
 
@@ -643,8 +655,6 @@ fun DuneChatScreen(
                             out.flush()
                         } ?: error("Unable to write file")
                     }
-                    is PendingSafExport.OfficeDoc ->
-                        OfficeDocumentExporter.exportToUri(appContext, uri, task.document, task.format)
                 }
             }
             val ar = viewModel.uiState.value.preferences.language == AppLanguage.ARABIC
@@ -804,19 +814,8 @@ fun DuneChatScreen(
         } else {
             viewModel.setPaperPlayback(null, -1)
             viewModel.setSpeakingMessageId(message.id)
-            val speechBody = message.sciencePaper?.let { sp ->
-                buildString {
-                    append(sp.headlinePrimary)
-                    if (sp.headlineSecondary.isNotBlank()) append(" ").append(sp.headlineSecondary)
-                    append(". ")
-                    append(sp.abstractText)
-                    sp.pins.forEach { pin ->
-                        append(" ").append(pin.heading).append(". ").append(pin.detail)
-                    }
-                }
-            } ?: message.text
             speechAssistant.speak(
-                text = speechBody,
+                text = message.text,
                 tagId = message.id,
                 languageTag = if (message.isArabicReply) "ar-SA" else prefs.voiceLanguage.speechTag,
                 preset = prefs.voicePreset,
@@ -1042,10 +1041,6 @@ fun DuneChatScreen(
                                                 viewModel.openPaperReader(it)
                                             },
                                             onTogglePlayPaper = ::togglePlayPaper,
-                                            onOpenScience = {
-                                                focusManager.clearFocus()
-                                                viewModel.openScienceReader(it)
-                                            },
                                             onPromoteToPaper = {
                                                 focusManager.clearFocus()
                                                 viewModel.promoteMessageToPaper(it)
@@ -1166,13 +1161,6 @@ fun DuneChatScreen(
                                             },
                                             onExploreKnowledgeQuery = { q ->
                                                 viewModel.sendStarterPrompt(q)
-                                            },
-                                            onOpenOfficeStudio = { msgId ->
-                                                focusManager.clearFocus()
-                                                viewModel.openOfficeStudio(msgId)
-                                            },
-                                            onExportOfficeDocument = { doc, fmt ->
-                                                launchSafExport(PendingSafExport.OfficeDoc(doc, fmt))
                                             }
                                         )
                                         if (message.isFailed && message.id == uiState.activeMessages.lastOrNull()?.id) {
@@ -1320,22 +1308,36 @@ fun DuneChatScreen(
                         onInputChanged = viewModel::onInputChanged,
                         onReplyModeChanged = viewModel::setReplyMode,
                         onToggleAgentMode = viewModel::toggleAgentMode,
-                        onToggleDeepResearch = viewModel::toggleDeepResearch,
                         onToggleCreateImage = viewModel::toggleCreateImageMode,
                         onToggleConnector = viewModel::toggleConnector,
                         onToggleAllConnectors = viewModel::toggleAllConnectors,
-                        onOpenOfficeStudio = {
-                            focusManager.clearFocus()
-                            viewModel.openOfficeHub()
-                        },
                         onOpenVoiceMode = ::handleOpenVoiceMode,
                         onMicClick = ::handleInlineMicTap,
                         onCancelDictation = {
                             speechAssistant.cancelListening()
                             viewModel.setInlineDictating(false)
                         },
-                        onAttachClick = viewModel::openAttachmentSheet,
-                        onQuickSettingsClick = viewModel::openSettingsSheet,
+                        onPickPhotosAndVideos = {
+                            focusManager.clearFocus()
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        },
+                        onPickFiles = {
+                            focusManager.clearFocus()
+                            runCatching { filePickerLauncher.launch(arrayOf("*/*")) }
+                                .onFailure {
+                                    viewModel.showStatusBanner(
+                                        if (isArabicUi) "تعذّر فتح منتقي الملفات" else "Couldn't open the file picker"
+                                    )
+                                }
+                        },
+                        onOpenAiTask = {
+                            focusManager.clearFocus()
+                            viewModel.showStatusBanner(
+                                if (isArabicUi) "مهام الذكاء الاصطناعي قادمة قريباً" else "AI tasks are coming soon"
+                            )
+                        },
                         onToggleThinking = viewModel::toggleThinking,
                         onSendClick = {
                             if (uiState.isDictatingInline) {
@@ -1430,43 +1432,6 @@ fun DuneChatScreen(
             }
         }
 
-        // Full-screen Scientific Specimen / Research Paper overlay
-        val openScienceMsg = uiState.openScienceMessage
-        val openSciencePaper = openScienceMsg?.sciencePaper
-        AnimatedVisibility(
-            visible = openSciencePaper != null,
-            enter = slideInVertically(tween(260)) { it / 10 } + fadeIn(tween(200)),
-            exit = slideOutVertically(tween(210)) { it / 10 } + fadeOut(tween(160)),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            if (openScienceMsg != null && openSciencePaper != null) {
-                SciencePaperFullScreenReader(
-                    paper = openSciencePaper,
-                    isSpeaking = uiState.speakingMessageId == openScienceMsg.id,
-                    onBack = {
-                        if (uiState.speakingMessageId == openScienceMsg.id) {
-                            speechAssistant.stopSpeaking()
-                            viewModel.setSpeakingMessageId(null)
-                        }
-                        viewModel.closeScienceReader()
-                    },
-                    onToggleSpeak = { toggleSpeakMessage(openScienceMsg) },
-                    onShare = {
-                        val payload = buildString {
-                            appendLine("${openSciencePaper.headlinePrimary} ${openSciencePaper.headlineSecondary}".trim())
-                            appendLine()
-                            appendLine(openSciencePaper.abstractText)
-                            if (!openSciencePaper.sourceUrl.isNullOrBlank()) {
-                                appendLine()
-                                append(openSciencePaper.sourceUrl)
-                            }
-                        }
-                        sharePlainText(payload)
-                    }
-                )
-            }
-        }
-
         // Full-screen minimal code & file viewer overlay
         val openDevMsg = uiState.openDevMessage
         val openDevProject = openDevMsg?.devProject
@@ -1519,35 +1484,6 @@ fun DuneChatScreen(
                         )
                     },
                     onClose = viewModel::closeDevIde
-                )
-            }
-        }
-
-        // Full-screen Dune Office Studio overlay (Word .docx / Excel .xlsx / PowerPoint .pptx)
-        val openOfficeDoc = uiState.activeOfficeDocument
-        AnimatedVisibility(
-            visible = openOfficeDoc != null,
-            enter = slideInVertically(tween(260)) { it / 10 } + fadeIn(tween(200)),
-            exit = slideOutVertically(tween(210)) { it / 10 } + fadeOut(tween(160)),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            if (openOfficeDoc != null) {
-                OfficeStudioOverlay(
-                    document = openOfficeDoc,
-                    canUndo = uiState.officeUndoStack.isNotEmpty(),
-                    isAiBusy = uiState.isOfficeAiBusy,
-                    onDocumentChange = { updated ->
-                        viewModel.updateActiveOfficeDocument(updated, pushUndo = true)
-                    },
-                    onUndo = viewModel::undoActiveOfficeDocument,
-                    onRunAiCommand = viewModel::runOfficeAiCommand,
-                    onExport = { fmt ->
-                        launchSafExport(PendingSafExport.OfficeDoc(openOfficeDoc, fmt))
-                    },
-                    onShareMarkdown = {
-                        sharePlainText(OfficeDocumentExporter.exportMarkdown(openOfficeDoc))
-                    },
-                    onClose = viewModel::closeOfficeStudio
                 )
             }
         }
@@ -1738,37 +1674,6 @@ fun DuneChatScreen(
         }
     }
 
-    // Attachment & Quick Starters Bottom Sheet
-    if (uiState.isAttachmentSheetOpen) {
-        val sheetSoft = rememberSoftPremiumTokens()
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = viewModel::dismissAttachmentSheet,
-            sheetState = sheetState,
-            containerColor = sheetSoft.sheetBg,
-            contentColor = sheetSoft.inkPrimary,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-        ) {
-            ProvideAppLocale(uiState.preferences.language) {
-                AttachmentSheetContent(
-                    onPickPhotos = {
-                        viewModel.dismissAttachmentSheet()
-                        photoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    onPickFiles = { mimeTypes ->
-                        viewModel.dismissAttachmentSheet()
-                        runCatching { filePickerLauncher.launch(mimeTypes) }
-                            .onFailure {
-                                runCatching { filePickerLauncher.launch(arrayOf("*/*")) }
-                            }
-                    }
-                )
-            }
-        }
-    }
-
     // Conversation Merge & External AI Assistant Handoff Bottom Sheet
     val transferSession = remember(uiState.transferSessionId, uiState.sessions) {
         uiState.transferSessionId?.let { id -> uiState.sessions.firstOrNull { it.id == id } }
@@ -1849,13 +1754,10 @@ fun DuneChatScreen(
         }
     }
 
-    // Artifacts Bottom Sheet (Office, Automation, 3D Design, Library, Framework, Projects, Connectors, Mergers)
+    // Artifacts Bottom Sheet (Automation, 3D Design, Library, Framework, Projects, Connectors, Mergers)
     if (uiState.isArtifactsSheetOpen) {
         val sheetSoft = rememberSoftPremiumTokens()
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val recentOfficeDocs = remember(uiState.activeMessages) {
-            uiState.activeMessages.mapNotNull { m -> m.officeDocument?.let { m.id to it } }.reversed()
-        }
         ModalBottomSheet(
             onDismissRequest = viewModel::dismissArtifactsSheet,
             sheetState = sheetState,
@@ -1871,59 +1773,6 @@ fun DuneChatScreen(
                         isDrawerOpen = false
                         viewModel.startNewChat(ghost = false)
                         viewModel.sendStarterPrompt(prompt)
-                    },
-                    recentOfficeDocuments = recentOfficeDocs,
-                    onCreateBlankOffice = { docType ->
-                        viewModel.dismissArtifactsSheet()
-                        isDrawerOpen = false
-                        viewModel.openBlankOfficeDocument(docType)
-                    },
-                    onSelectOfficeTemplate = { preset ->
-                        viewModel.dismissArtifactsSheet()
-                        isDrawerOpen = false
-                        val prompt = if (isArabicUi) preset.promptAr else preset.promptEn
-                        viewModel.launchOfficeTemplate(prompt)
-                    },
-                    onOpenRecentOfficeDoc = { msgId ->
-                        viewModel.dismissArtifactsSheet()
-                        isDrawerOpen = false
-                        viewModel.openOfficeStudio(msgId)
-                    }
-                )
-            }
-        }
-    }
-
-    // Dune Office Studio Hub Bottom Sheet (New blank Word/Excel/Slides, 8 templates, recent docs)
-    if (uiState.isOfficeHubOpen) {
-        val sheetSoft = rememberSoftPremiumTokens()
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val recentOfficeDocs = remember(uiState.activeMessages) {
-            uiState.activeMessages.mapNotNull { m -> m.officeDocument?.let { m.id to it } }.reversed()
-        }
-        ModalBottomSheet(
-            onDismissRequest = viewModel::dismissOfficeHub,
-            sheetState = sheetState,
-            containerColor = sheetSoft.sheetBg,
-            contentColor = sheetSoft.inkPrimary,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-        ) {
-            ProvideAppLocale(uiState.preferences.language) {
-                OfficeStudioHubSheetContent(
-                    isArabic = isArabicUi,
-                    recentDocuments = recentOfficeDocs,
-                    onCreateBlank = { docType ->
-                        isDrawerOpen = false
-                        viewModel.openBlankOfficeDocument(docType)
-                    },
-                    onSelectTemplate = { preset ->
-                        isDrawerOpen = false
-                        val prompt = if (isArabicUi) preset.promptAr else preset.promptEn
-                        viewModel.launchOfficeTemplate(prompt)
-                    },
-                    onOpenRecentMessageDoc = { msgId ->
-                        isDrawerOpen = false
-                        viewModel.openOfficeStudio(msgId)
                     }
                 )
             }

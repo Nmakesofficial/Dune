@@ -96,9 +96,6 @@
     <string name="artifacts_subtitle">Workspace collections &amp; tools</string>
     <string name="artifacts_empty_detail">Nothing saved in %1$s yet. Start a conversation to draft your first item.</string>
     <string name="artifacts_start_chat">Draft in chat</string>
-    <string name="artifact_office">Office</string>
-    <string name="artifact_office_desc">Docs, Sheets, and Slides workspaces</string>
-    <string name="artifact_office_prompt">Create a clean executive report document</string>
     <string name="artifact_automation">Automation</string>
     <string name="artifact_automation_desc">Repeatable workflows and triggers</string>
     <string name="artifact_automation_prompt">Help me design a simple daily automation workflow</string>
@@ -147,9 +144,7 @@
     <string name="reply_header_thinking_ar">Dune، تفكير عميق</string>
 
     <!-- Reply modes & Markdown -->
-    <string name="mode_science">Science</string>
     <string name="mode_paper">Paper</string>
-    <string name="placeholder_science">Search a specimen, topic, or paper…</string>
     <string name="placeholder_paper">Write a story, chapter, or note…</string>
     <string name="code_copy">Copy</string>
     <string name="code_copied">Copied</string>
@@ -158,13 +153,6 @@
     <!-- Group Project -->
 
     <!-- Scientific Paper / Specimen Search -->
-    <string name="science_tap_pin_hint">Tap pins 01–04 to inspect sections</string>
-    <string name="science_expand">Expand paper</string>
-    <string name="science_open_source">Open source</string>
-    <string name="science_live_badge">Live Wikipedia search · Preview formatting</string>
-    <string name="science_offline_badge">Offline specimen preview · Connect network for live search</string>
-    <string name="science_references_title">REFERENCES</string>
-    <string name="science_diagram_caption">Vector specimen schematic (offline fallback)</string>
     <string name="cd_share_paper">Share</string>
     <string name="cd_expand_paper">Open full screen</string>
 
@@ -189,8 +177,10 @@
     <string name="composer_add_photos_files">Add photos &amp; files</string>
     <string name="composer_agent_mode">Agent mode</string>
     <string name="composer_use_connectors">Use connectors</string>
-    <string name="composer_deep_research">Deep research</string>
     <string name="composer_create_image">Create image</string>
+    <string name="composer_photos_videos">Photos &amp; videos</string>
+    <string name="composer_files">Files</string>
+    <string name="composer_ai_task">AI task</string>
     <string name="composer_more">More</string>
     <string name="composer_paper_writer">Story &amp; paper</string>
     <string name="composer_voice_mode">Voice mode</string>

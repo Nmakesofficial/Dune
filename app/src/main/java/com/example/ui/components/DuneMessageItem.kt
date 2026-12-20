@@ -69,8 +69,6 @@ import com.example.model.ChatRole
 import com.example.model.GeneratedFileAttachment
 import com.example.model.GeneratedImagePreview
 import com.example.model.MessageFeedback
-import com.example.model.OfficeExportFormat
-import com.example.model.OfficeWorkspaceDocument
 import com.example.model.ReplyMode
 import com.example.model.SellerListingData
 import com.example.model.ShoppingOffer
@@ -98,7 +96,6 @@ fun DuneMessageItem(
     onImageClick: (String) -> Unit,
     onOpenPaper: (String) -> Unit,
     onTogglePlayPaper: (ChatMessage) -> Unit,
-    onOpenScience: (String) -> Unit,
     onPromoteToPaper: (String) -> Unit,
     onRefreshMarket: (messageId: String, symbol: String, timeframe: String) -> Unit = { _, _, _ -> },
     onSelectDevFile: (messageId: String, path: String) -> Unit = { _, _ -> },
@@ -114,8 +111,6 @@ fun DuneMessageItem(
     onConnectStore: (name: String, platform: String, url: String) -> Unit = { _, _, _ -> },
     onExportSellerJson: (SellerListingData) -> Unit = {},
     onExploreKnowledgeQuery: (String) -> Unit = {},
-    onOpenOfficeStudio: (messageId: String) -> Unit = {},
-    onExportOfficeDocument: (OfficeWorkspaceDocument, OfficeExportFormat) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     if (message.role == ChatRole.USER) {
@@ -141,7 +136,6 @@ fun DuneMessageItem(
             onFeedbackClick = onFeedbackClick,
             onOpenPaper = onOpenPaper,
             onTogglePlayPaper = onTogglePlayPaper,
-            onOpenScience = onOpenScience,
             onPromoteToPaper = onPromoteToPaper,
             onRefreshMarket = onRefreshMarket,
             onSelectDevFile = onSelectDevFile,
@@ -157,8 +151,6 @@ fun DuneMessageItem(
             onConnectStore = onConnectStore,
             onExportSellerJson = onExportSellerJson,
             onExploreKnowledgeQuery = onExploreKnowledgeQuery,
-            onOpenOfficeStudio = onOpenOfficeStudio,
-            onExportOfficeDocument = onExportOfficeDocument,
             modifier = modifier
         )
     }
@@ -348,7 +340,6 @@ private fun AssistantEditorialReply(
     onFeedbackClick: (String, MessageFeedback) -> Unit,
     onOpenPaper: (String) -> Unit,
     onTogglePlayPaper: (ChatMessage) -> Unit,
-    onOpenScience: (String) -> Unit,
     onPromoteToPaper: (String) -> Unit,
     onRefreshMarket: (messageId: String, symbol: String, timeframe: String) -> Unit,
     onSelectDevFile: (messageId: String, path: String) -> Unit,
@@ -364,8 +355,6 @@ private fun AssistantEditorialReply(
     onConnectStore: (name: String, platform: String, url: String) -> Unit,
     onExportSellerJson: (SellerListingData) -> Unit,
     onExploreKnowledgeQuery: (String) -> Unit,
-    onOpenOfficeStudio: (messageId: String) -> Unit,
-    onExportOfficeDocument: (OfficeWorkspaceDocument, OfficeExportFormat) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = DuneTheme.colors
@@ -452,41 +441,7 @@ private fun AssistantEditorialReply(
         return
     }
 
-    // 1) Scientific Paper / Specimen inline card
-    val science = message.sciencePaper
-    if (science != null) {
-        val sharePayload = remember(science) {
-            buildString {
-                appendLine("${science.headlinePrimary} ${science.headlineSecondary}".trim())
-                appendLine()
-                appendLine(science.abstractText)
-                if (!science.sourceUrl.isNullOrBlank()) {
-                    appendLine()
-                    append(science.sourceUrl)
-                }
-            }
-        }
-        Column(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp, bottom = 2.dp)
-                .testTag("assistant_message_bubble"),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            message.thinkingNotes?.let { notes ->
-                CollapsibleThinkingBar(notes = notes, isArabic = message.isArabicReply)
-            }
-            SciencePaperInlineCard(
-                paper = science,
-                onExpandClick = { onOpenScience(message.id) },
-                onShareClick = { onShareText(sharePayload) }
-            )
-            CardFooter(copyPayload = sharePayload)
-        }
-        return
-    }
-
-    // 2) Live Market Chart & Stock Analysis card
+ & Stock Analysis card
     val market = message.marketChart
     if (market != null) {
         val sharePayload = remember(market) {
@@ -749,16 +704,6 @@ private fun AssistantEditorialReply(
                                 isArabic = isArabic,
                                 onSyncToDrive = { onSyncProjectToDrive(message.id) },
                                 onOpenColabUrl = onOpenExternalUrl
-                            )
-                        }
-
-                        val attachedOfficeDoc = message.officeDocument
-                        if (!isStreaming && attachedOfficeDoc != null) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            OfficeStudioInlineCard(
-                                document = attachedOfficeDoc,
-                                onOpenStudio = { onOpenOfficeStudio(message.id) },
-                                onExportFormat = { fmt -> onExportOfficeDocument(attachedOfficeDoc, fmt) }
                             )
                         }
 

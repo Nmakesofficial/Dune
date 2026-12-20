@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -29,6 +30,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -672,29 +675,6 @@ fun ThinArtifactCategoryIcon(
         val stroke = Stroke(width = w, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
         when (category) {
-            ArtifactCategory.OFFICE -> {
-                val page = Path().apply {
-                    moveTo(6.2f * sx, 3.2f * sy)
-                    lineTo(14.0f * sx, 3.2f * sy)
-                    lineTo(18.6f * sx, 7.8f * sy)
-                    lineTo(18.6f * sx, 19.0f * sy)
-                    cubicTo(18.6f * sx, 20.1f * sy, 17.7f * sx, 21.0f * sy, 16.6f * sx, 21.0f * sy)
-                    lineTo(6.2f * sx, 21.0f * sy)
-                    cubicTo(5.1f * sx, 21.0f * sy, 4.2f * sx, 20.1f * sy, 4.2f * sx, 19.0f * sy)
-                    lineTo(4.2f * sx, 5.2f * sy)
-                    cubicTo(4.2f * sx, 4.1f * sy, 5.1f * sx, 3.2f * sy, 6.2f * sx, 3.2f * sy)
-                    close()
-                }
-                drawPath(page, tint, style = stroke)
-                val fold = Path().apply {
-                    moveTo(13.8f * sx, 3.3f * sy)
-                    lineTo(13.8f * sx, 8.0f * sy)
-                    lineTo(18.5f * sx, 8.0f * sy)
-                }
-                drawPath(fold, tint, style = stroke)
-                drawLine(tint, Offset(7.8f * sx, 12.2f * sy), Offset(15.0f * sx, 12.2f * sy), strokeWidth = w, cap = StrokeCap.Round)
-                drawLine(tint, Offset(7.8f * sx, 16.0f * sy), Offset(13.0f * sx, 16.0f * sy), strokeWidth = w, cap = StrokeCap.Round)
-            }
             ArtifactCategory.AUTOMATION -> {
                 val bolt = Path().apply {
                     moveTo(13.2f * sx, 2.8f * sy)
@@ -1077,5 +1057,34 @@ fun SolidRoomHomeIcon(
             close()
         }
         drawPath(path, tint, style = Fill)
+    }
+}
+
+private const val BREAD_LOAF_PATH =
+    "M5.9 20.32 L14.32 20.32 Q16.32 20.32 16.32 18.32 L16.32 11.24 " +
+        "C17.51 10.38 17.83 8.11 17.83 7.46 C17.83 4.66 14.92 3.68 10.11 3.68 " +
+        "S2.39 4.66 2.39 7.46 C2.39 8.11 2.71 10.38 3.9 11.24 L3.9 18.32 " +
+        "Q3.9 20.32 5.9 20.32 Z"
+
+private const val BREAD_CRUST_PATH =
+    "M11.73 3.68 L13.89 3.68 C18.7 3.68 21.61 4.66 21.61 7.46 " +
+        "C21.61 8.11 21.29 10.38 20.1 11.24 L20.1 18.16 " +
+        "A2.16 2.16 0 0 1 17.94 20.32 L16.32 20.32"
+
+/** "bread" outline icon (24x24 viewBox, 1.75 round stroke) used for the AI task entry. */
+@Composable
+fun BreadIcon(
+    tint: Color,
+    modifier: Modifier = Modifier.size(20.dp)
+) {
+    val paths = remember {
+        listOf(BREAD_LOAF_PATH, BREAD_CRUST_PATH).map { PathParser().parsePathString(it).toPath() }
+    }
+    Canvas(modifier = modifier) {
+        val unit = size.width / 24f
+        scale(scale = unit, pivot = Offset.Zero) {
+            val stroke = Stroke(width = 1.75f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            paths.forEach { drawPath(it, tint, style = stroke) }
+        }
     }
 }

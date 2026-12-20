@@ -5,7 +5,6 @@ import com.example.model.ChatMessage
 import com.example.model.HighlightTone
 import com.example.model.PaperParagraph
 import com.example.model.ReplyMode
-import com.example.model.SciencePaperData
 import com.example.model.StoryPaperData
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -25,7 +24,6 @@ data class ReplyResult(
     val detectedLanguages: List<String> = emptyList(),
     val replyMode: ReplyMode = ReplyMode.CHAT,
     val thinkingNotes: com.example.model.ThinkingNotes? = null,
-    val sciencePaper: SciencePaperData? = null,
     val storyPaper: StoryPaperData? = null,
     val marketChart: com.example.model.MarketChartData? = null,
     val devProject: com.example.model.DevAgentProject? = null,
@@ -33,8 +31,7 @@ data class ReplyResult(
     val generatedFiles: List<com.example.model.GeneratedFileAttachment> = emptyList(),
     val shoppingResults: com.example.model.ShoppingResultsData? = null,
     val sellerListing: com.example.model.SellerListingData? = null,
-    val knowledgePanel: com.example.model.KnowledgePanelData? = null,
-    val officeDocument: com.example.model.OfficeWorkspaceDocument? = null
+    val knowledgePanel: com.example.model.KnowledgePanelData? = null
 )
 
 /**
@@ -64,12 +61,6 @@ interface ChatReplyRepository {
         history: List<ChatMessage>,
         onStreamDelta: ((String) -> Unit)? = null
     ): ReplyResult
-
-    suspend fun applyOfficeAiEdit(
-        document: com.example.model.OfficeWorkspaceDocument,
-        instruction: String
-    ): Pair<com.example.model.OfficeWorkspaceDocument, String> =
-        OfficeStudioBuilder.applyAiCommand(document, instruction)
 }
 
 class LocalPreviewReplyRepository(
@@ -121,47 +112,21 @@ class LocalPreviewReplyRepository(
         }
 
         val previousDevProject = history.lastOrNull { it.devProject != null }?.devProject
-        val previousOfficeDoc = history.lastOrNull { it.officeDocument != null }?.officeDocument
         val detectedMode = detectPromptReplyMode(userText)
         val effectiveMode = when {
             isCreateImageMode -> ReplyMode.IMAGE_GEN
             isAgentModeEnabled -> ReplyMode.DEV_AGENT
             replyMode != ReplyMode.CHAT -> replyMode
             detectedMode != ReplyMode.CHAT -> detectedMode
-            previousOfficeDoc != null && OfficeStudioBuilder.isOfficeFollowUp(userText, previousOfficeDoc) ->
-                ReplyMode.OFFICE_STUDIO
             previousDevProject != null && isDevModificationFollowUp(userText, previousDevProject) ->
                 ReplyMode.DEV_AGENT
             else -> ReplyMode.CHAT
         }
 
         val showThinking = isThinkingEnabled ||
-            effectiveMode in setOf(ReplyMode.DEV_AGENT, ReplyMode.MARKET, ReplyMode.SCIENCE)
+            effectiveMode in setOf(ReplyMode.DEV_AGENT, ReplyMode.MARKET)
 
         when (effectiveMode) {
-            ReplyMode.SCIENCE -> {
-                val cleanQuery = extractScienceQuery(userText)
-                val paper = ScienceSearchService.searchSpecimen(cleanQuery, isArabic)
-                return ReplyResult(
-                    title = paper.sourceTitle.ifBlank { paper.headlinePrimary },
-                    text = paper.abstractText,
-                    isPreviewPlaceholder = !paper.isLiveSearch,
-                    isArabic = isArabic,
-                    detectedLanguages = detectedLangs,
-                    replyMode = ReplyMode.SCIENCE,
-                    thinkingNotes = if (showThinking) {
-                        StudioPayloadBuilders.buildThinkingNotes(
-                            userText,
-                            if (isArabic) "ورقة بحث علمي" else "Science paper search",
-                            detectedLangs,
-                            isArabic,
-                            activeConnectors
-                        )
-                    } else null,
-                    sciencePaper = paper
-                )
-            }
-
             ReplyMode.MARKET -> {
                 val ticker = MarketDataService.resolveTickerFromPrompt(userText)
                 val chart = MarketDataService.fetchMarketChart(ticker, "1M", isArabic)
@@ -342,54 +307,6 @@ class LocalPreviewReplyRepository(
                 )
             }
 
-            ReplyMode.OFFICE_STUDIO -> {
-                delay(if (isThinkingEnabled) 240L else 150L)
-                val isFollowUp = previousOfficeDoc != null &&
-                    OfficeStudioBuilder.isOfficeFollowUp(userText, previousOfficeDoc) &&
-                    !OfficeStudioBuilder.isOfficePrompt(userText)
-                val (doc, summaryText) = if (isFollowUp && previousOfficeDoc != null) {
-                    val (updated, note) = OfficeStudioBuilder.applyAiCommand(previousOfficeDoc, userText)
-                    updated.copy(
-                        summary = note,
-                        buildSteps = if (updated.isArabic) {
-                            listOf(
-                                "قراءة المستند الحالي (${updated.primaryFileName})",
-                                "تطبيق التعديل المطلوب وتنسيق العناصر",
-                                "إعادة حزم الملف النهائي (${updated.type.badge})"
-                            )
-                        } else {
-                            listOf(
-                                "Reading active workspace (${updated.primaryFileName})",
-                                "Applying AI edits & refreshing styles",
-                                "Repackaging native .${updated.type.primaryExtension} output"
-                            )
-                        }
-                    ) to note
-                } else {
-                    val built = OfficeStudioBuilder.buildDocument(userText, isArabic)
-                    built to built.summary
-                }
-                return ReplyResult(
-                    title = doc.title,
-                    text = summaryText,
-                    isPreviewPlaceholder = false,
-                    isArabic = doc.isArabic,
-                    detectedLanguages = detectedLangs,
-                    replyMode = ReplyMode.OFFICE_STUDIO,
-                    thinkingNotes = if (isThinkingEnabled) {
-                        StudioPayloadBuilders.buildThinkingNotes(
-                            userText,
-                            if (doc.isArabic) "بيئة Office Studio (${doc.type.labelAr})"
-                            else "Office Studio (${doc.type.labelEn})",
-                            detectedLangs,
-                            doc.isArabic,
-                            activeConnectors
-                        )
-                    } else null,
-                    officeDocument = doc
-                )
-            }
-
             ReplyMode.CHAT -> {
                 delay(if (isThinkingEnabled) 650L else 380L)
                 val base = buildRichMarkdownReply(
@@ -454,16 +371,12 @@ class LocalPreviewReplyRepository(
         val lower = text.lowercase(Locale.ROOT)
 
         when {
-            lower.startsWith("/science") || lower.startsWith("/research") -> return ReplyMode.SCIENCE
             lower.startsWith("/paper") || lower.startsWith("/story") || lower.startsWith("/book") -> return ReplyMode.PAPER
             lower.startsWith("/stock") || lower.startsWith("/market") || lower.startsWith("/chart") -> return ReplyMode.MARKET
             lower.startsWith("/code") || lower.startsWith("/dev") || lower.startsWith("/agent") || lower.startsWith("/build") -> return ReplyMode.DEV_AGENT
             lower.startsWith("/image") || lower.startsWith("/draw") -> return ReplyMode.IMAGE_GEN
             lower.startsWith("/shop") || lower.startsWith("/buy") -> return ReplyMode.SHOPPING
             lower.startsWith("/sell") || lower.startsWith("/store") || lower.startsWith("/dropship") -> return ReplyMode.SELLER_STUDIO
-            lower.startsWith("/doc") || lower.startsWith("/word") || lower.startsWith("/excel") ||
-                lower.startsWith("/sheet") || lower.startsWith("/slides") || lower.startsWith("/ppt") ||
-                lower.startsWith("/office") || lower.startsWith("/pdf") -> return ReplyMode.OFFICE_STUDIO
         }
 
         val sellerTriggers = listOf(
@@ -479,8 +392,6 @@ class LocalPreviewReplyRepository(
             "أريد شراء", "ابحث عن عرض", "أفضل سعر", "قارن الأسعار", "تسوق", "اشتري لي", "أمازون"
         )
         if (shoppingTriggers.any { lower.contains(it) }) return ReplyMode.SHOPPING
-
-        if (OfficeStudioBuilder.isOfficePrompt(text)) return ReplyMode.OFFICE_STUDIO
 
         val marketTriggers = listOf(
             "stock", "stocks", "wall street", "nasdaq", "s&p", "tadawul", "aramco", "nvidia", "nvda",
@@ -513,15 +424,6 @@ class LocalPreviewReplyRepository(
         )
         if (imageTriggers.any { lower.contains(it) }) return ReplyMode.IMAGE_GEN
 
-        val scienceTriggers = listOf(
-            "science paper", "scientific paper", "scientific search", "scientific study",
-            "deep research", "research paper", "specimen", "anatomy of", "biology of",
-            "taxonomy of", "entomology", "longhorn beetle", "for students", "physics study", "chemistry study",
-            "ورقة علمية", "بحث علمي", "دراسة علمية", "تقرير علمي", "عينة علمية",
-            "ابحث علميا", "ابحث علمياً", "تشريح ", "خنفساء", "للطلبة", "أحياء", "فيزياء", "كيمياء"
-        )
-        if (scienceTriggers.any { lower.contains(it) }) return ReplyMode.SCIENCE
-
         val paperTriggers = listOf(
             "write a story", "write story", "short story", "story paper", "write a book",
             "book chapter", "write a chapter", "write a novel", "write an essay", "write essay",
@@ -536,24 +438,6 @@ class LocalPreviewReplyRepository(
         if (KnowledgeSearchService.isKnowledgeQuery(text)) return ReplyMode.KNOWLEDGE
 
         return ReplyMode.CHAT
-    }
-
-    private fun extractScienceQuery(raw: String): String {
-        val stripped = raw.trim()
-            .replace(Regex("^(/(?:science|research))\\s*", RegexOption.IGNORE_CASE), "")
-            .replace(
-                Regex(
-                    "^(?:create|write|make|show|do|find|search|generate)?\\s*(?:a\\s+)?(?:science paper|scientific paper|scientific search|deep research|research paper|specimen(?: card)?|anatomy|biology|taxonomy)\\s*(?:about|on|of|for|:)?\\s*",
-                    RegexOption.IGNORE_CASE
-                ),
-                ""
-            )
-            .replace(
-                Regex("^(?:ورقة علمية|بحث علمي|دراسة علمية|تقرير علمي|ابحث علمياً|ابحث علميا|تشريح)\\s*(?:عن|حول|:)?\\s*"),
-                ""
-            )
-            .trim()
-        return stripped.ifBlank { raw.trim() }
     }
 
     private fun extractPaperPrompt(raw: String): String {
@@ -688,7 +572,6 @@ class LocalPreviewReplyRepository(
                     | الوضع | الاستخدام الأمثل | الميزة البارزة |
                     | --- | --- | --- |
                     | **محادثة** | الأفكار السريعة والبرمجة | Markdown كامل وجداول |
-                    | **بحث علمي** | العيّنات والأوراق | صور حقيقية ونقاط `01–04` |
                     | **ورقة** | القصص والكتب | تعديل مباشر وقراءة صوتية |$connectorNoteAr
                 """.trimIndent()
 
@@ -703,8 +586,7 @@ class LocalPreviewReplyRepository(
 
                     ### 2. خطة مقترحة
                     1. **تحديد الهدف** — صياغة سؤال رئيسي واحد قابل للقياس.
-                    2. **استكشاف المراجع** — جرّب وضع `بحث علمي` لجلب صور وملخصات مباشرة.
-                    3. **الصياغة والتنقيح** — افتح وضع `ورقة` لتظليل الفقرات والاستماع إليها بصوت التطبيق.
+                    2. **الصياغة والتنقيح** — افتح وضع `ورقة` لتظليل الفقرات والاستماع إليها بصوت التطبيق.
 
                     ---
 
@@ -721,7 +603,6 @@ class LocalPreviewReplyRepository(
                     تم تسجيل رسالتك: **«${topic.ifBlank { "محادثة جديدة" }}»**.
 
                     ### أوضاع جاهزة داخل المحادثة
-                    - **بحث علمي (`Science`)** — يبحث مباشرة في ويكيبيديا ويعرض صوراً علمية مع نقاط تفاعلية `01–04`.
                     - **ورقة وقصة (`Paper`)** — محرر نصوص بمسار زمني وتظليل ملوّن وزر **تشغيل** للقراءة الصوتية.
                     - **وكيل البرمجة (`Agent`)** — ينشئ الملفات ويعدّلها مباشرة خطوة بخطوة مع محرر كود كامل.$connectorNoteAr
 
@@ -810,7 +691,7 @@ class LocalPreviewReplyRepository(
                 ```
 
                 > [!TIP]
-                > Switch to **Science** mode for live image-backed articles with interactive pins, or **Paper** mode to edit paragraphs and listen with **Play**.$connectorNoteEn
+                > Switch to **Paper** mode to edit paragraphs and listen with **Play**.$connectorNoteEn
             """.trimIndent()
 
             isThinkingEnabled -> """
@@ -821,13 +702,11 @@ class LocalPreviewReplyRepository(
 
                 ### 2. Suggested approach
                 1. **Clarify the thesis** — reduce the core question to one testable sentence.
-                2. **Gather visual evidence** — switch to `Science` mode for live Wikipedia abstracts and annotated `01–04` specimen figures.
-                3. **Draft & narrate** — switch to `Paper` mode to highlight passages, edit inline, and tap **Play** to hear it read aloud.
+                2. **Draft & narrate** — switch to `Paper` mode to highlight passages, edit inline, and tap **Play** to hear it read aloud.
 
                 | Mode | Best for | Key highlight |
                 | --- | --- | --- |
                 | **Chat** | Everyday notes & code | Headings, callouts, tables |
-                | **Science** | Research & biology | Live photos + pins `01–04` |
                 | **Paper** | Books & long drafts | Timeline rail + TTS **Play** |
 
                 > [!KEY]
@@ -839,8 +718,7 @@ class LocalPreviewReplyRepository(
 
                 You asked about *“${topic.ifBlank { "getting started" }}”*.
 
-                ### Try all three modes inside this thread
-                - **Science** — searches real Wikipedia articles with photography and interactive `01–04` inspection pins.
+                ### Try these modes inside this thread
                 - **Paper** — turns drafts, books, and stories into an editable timeline page with highlights and a **Play** audio bar.
                 - **Dev Agent** — builds and modifies multi-file projects live in chat with a clean full-screen IDE.$connectorNoteEn
 

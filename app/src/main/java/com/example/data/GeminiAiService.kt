@@ -32,8 +32,8 @@ import java.io.File
  * Core Firebase AI Logic gateway for Dune.
  *
  * Model routing (via Firebase AI Logic + App Check):
- * - Text chat / multimodal / structured JSON: [MODEL_PRIMARY_TEXT] (`gemini-3.5-flash`, ThinkingLevel.LOW/MEDIUM)
- * - Voice chat: [MODEL_VOICE_CHAT] (`gemini-3.8-flash`, low-latency voice replies)
+ * - Text chat / multimodal / structured JSON: [MODEL_PRIMARY_TEXT] (`gemini-helium`, ThinkingLevel.LOW/MEDIUM)
+ * - Voice chat: [MODEL_VOICE_CHAT] (`gemini-helium`, low-latency voice replies)
  * - Automatic failover & fast-only JSON: [MODEL_FAST_TEXT] (`gemini-3.5-flash-lite`)
  * - Runtime image generation: Dune Image Engine on Cloudflare ([CloudflareImageService], FLUX.2 klein)
  * - Neural text-to-speech: [MODEL_TTS] (`gemini-3.8-flash-lite-tts`)
@@ -50,8 +50,8 @@ class GeminiAiService(
         private const val TAG = "GeminiAiService"
 
         // Keep the runtime model IDs aligned with FIREBASE_SETUP.md and the enabled Firebase AI models.
-        val MODEL_PRIMARY_TEXT = if (AiBackendConfig.GEMINI_PAID_TIER) "gemini-3.8-flash" else "gemini-3.5-flash"
-        val MODEL_VOICE_CHAT = "gemini-3.8-flash"
+        val MODEL_PRIMARY_TEXT = "gemini-helium"
+        val MODEL_VOICE_CHAT = "gemini-helium"
         val MODEL_FAST_TEXT = "gemini-3.5-flash-lite"
         const val MODEL_TTS = "gemini-3.8-flash-lite-tts"
 
@@ -180,7 +180,7 @@ class GeminiAiService(
     }
 
     /**
-     * Streams a multi-turn (optionally multimodal) chat reply using `gemini-3.5-flash`
+     * Streams a multi-turn (optionally multimodal) chat reply using `gemini-helium`
      * One attempt per call; the caller decides whether to retry (the retry uses the fast model).
      */
     suspend fun streamChatReply(
@@ -216,7 +216,7 @@ class GeminiAiService(
     }
 
     /**
-     * Low-latency voice conversation reply using `gemini-2.5-flash` (thinking disabled).
+     * Low-latency voice conversation reply using `gemini-helium` (thinking disabled).
      */
     suspend fun streamVoiceReply(
         history: List<Content>,
@@ -282,11 +282,12 @@ class GeminiAiService(
             "Default to CHAT: most messages (questions, explanations, advice, opinions, translation, casual talk, " +
             "short writing, small code snippets) must be answered directly in chat. " +
             "Choose another mode ONLY when the user clearly asks for that deliverable: " +
-            "SCIENCE = scientific paper or specimen lookup; PAPER = long story/essay/reading paper; " +
+            "PAPER = long story/essay/reading paper; " +
             "MARKET = live stock/crypto quote or chart; DEV_AGENT = build a complete multi-file app/project; " +
             "IMAGE_GEN = generate or draw an image; SHOPPING = compare products or prices to buy; " +
-            "SELLER_STUDIO = create a store product listing; KNOWLEDGE = fact card about a specific person, place, restaurant or hotel; " +
-            "OFFICE_STUDIO = a Word, Excel or PowerPoint file. When unsure, answer CHAT. Also set web=true when a live web lookup is needed."
+            "SELLER_STUDIO = create a store product listing; KNOWLEDGE = fact card about a specific person, place, restaurant or hotel. " +
+            "When unsure, answer CHAT. Also set web=true when a live web lookup is needed."
+
         return try {
             withTimeout(ROUTER_TIMEOUT_MS) {
                 val json = generateStructuredJson(
@@ -359,6 +360,49 @@ class GeminiAiService(
                 }.getOrNull()
             }
         }
+
+    /**
+     * Reads attached video files so Gemini can watch them as inline data. Videos are sent in full
+     * (never truncated): if they exceed [InputLimits.MAX_VIDEO_TOTAL_BYTES] together the request is rejected
+     * with [InputTooLargeException.Kind.VIDEO] so the user can pick a shorter clip.
+     */
+    suspend fun loadAttachedVideos(files: List<AttachedUserFile>): List<AttachedVideo> =
+        withContext(Dispatchers.IO) {
+            val videoFiles = files.filter { it.mimeType.startsWith("video/", ignoreCase = true) }
+            if (videoFiles.isEmpty()) return@withContext emptyList()
+            if (videoFiles.size > InputLimits.MAX_VIDEO_COUNT) throw InputTooLargeException(InputTooLargeException.Kind.VIDEO)
+            var remaining = InputLimits.MAX_VIDEO_TOTAL_BYTES
+            val result = ArrayList<AttachedVideo>(videoFiles.size)
+            for (file in videoFiles) {
+                if (file.sizeBytes > remaining) throw InputTooLargeException(InputTooLargeException.Kind.VIDEO)
+                val bytes = runCatching {
+                    appContext.contentResolver.openInputStream(Uri.parse(file.uri))?.use { stream ->
+                        readBytesUpTo(stream, remaining)
+                    }
+                }.onFailure {
+                    if (it is InputTooLargeException || it is CancellationException) throw it
+                    AppLog.w(TAG, "Skipping unreadable attached video", it)
+                }.getOrNull() ?: continue
+                if (bytes.isEmpty()) continue
+                remaining -= bytes.size
+                result += AttachedVideo(bytes = bytes, mimeType = file.mimeType)
+            }
+            result
+        }
+
+    private fun readBytesUpTo(stream: java.io.InputStream, limit: Long): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val n = stream.read(buffer)
+            if (n < 0) break
+            total += n
+            if (total > limit) throw InputTooLargeException(InputTooLargeException.Kind.VIDEO)
+            out.write(buffer, 0, n)
+        }
+        return out.toByteArray()
+    }
 
     /**
      * Reads UTF-8 text snippets from attached text/code/CSV/JSON/Markdown files for grounding Gemini prompts.

@@ -164,7 +164,7 @@ jobs:
       # TESTING: non-blocking for now. Re-enable (remove continue-on-error) before production.
       - name: Verify R8 output
         continue-on-error: true
-        run: ./scripts/verify-r8.sh app/build/outputs/apk/release/app-release.apk
+        run: bash ./scripts/verify-r8.sh app/build/outputs/apk/release/app-release.apk
 
       - name: Enable KVM for the emulator
         run: |
@@ -181,7 +181,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: ./scripts/smoke-release.sh app/build/outputs/apk/release/app-release.apk
+          script: bash ./scripts/smoke-release.sh app/build/outputs/apk/release/app-release.apk
 
       - name: Show failures in the run summary
         if: failure()

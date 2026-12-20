@@ -129,7 +129,6 @@ dependencies {
   // biometric 1.1.0 pulls an old fragment library that breaks Activity Result APIs
   // (lint error, and a "lower 16 bits for requestCode" crash). Force a modern one.
   implementation(libs.androidx.fragment.ktx)
-  implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.zxing.core)
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.compose.material.icons.core)

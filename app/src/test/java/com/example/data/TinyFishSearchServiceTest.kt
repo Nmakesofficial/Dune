@@ -32,7 +32,7 @@ class TinyFishSearchServiceTest {
         server = MockWebServer().apply { start() }
         TinyFishSearchService.baseUrlProvider = { server.url("/").toString() }
         TinyFishSearchService.credentialsProvider = {
-            TinyFishSearchService.SearchCredentials("test-id-token", "test-app-check")
+            TinyFishSearchService.SearchCredentials("test-id-token")
         }
         TinyFishSearchService.connectTimeoutMs = 5_000
         TinyFishSearchService.readTimeoutMs = 5_000
@@ -75,7 +75,6 @@ class TinyFishSearchServiceTest {
         assertEquals("GET", request!!.method)
         assertEquals("/search?query=kotlin+coroutines&language=en", request.path)
         assertEquals("Bearer test-id-token", request.getHeader("Authorization"))
-        assertEquals("test-app-check", request.getHeader("X-Firebase-AppCheck"))
     }
 
     @Test

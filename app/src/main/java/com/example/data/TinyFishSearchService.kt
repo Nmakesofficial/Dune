@@ -1,7 +1,6 @@
 package com.example.data
 
 import com.example.BuildConfig
-import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
@@ -22,7 +21,7 @@ object TinyFishSearchService {
         "ابحث", "بحث عن", "آخر أخبار", "اخر اخبار", "اخبار ", "أخبار ", "ما هو سعر", "كم سعر"
     )
 
-    internal class SearchCredentials(val idToken: String, val appCheckToken: String)
+    internal class SearchCredentials(val idToken: String)
 
     // Seams for unit tests; production values come from BuildConfig and the Firebase session.
     internal var baseUrlProvider: () -> String = { BuildConfig.SEARCH_PROXY_URL }
@@ -31,8 +30,7 @@ object TinyFishSearchService {
     internal var credentialsProvider: suspend () -> SearchCredentials = {
         val user = FirebaseAuth.getInstance().currentUser ?: throw AppHttpException(401)
         val idToken = user.getIdToken(false).await().token ?: error("No ID token")
-        val appCheck = FirebaseAppCheck.getInstance().getAppCheckToken(false).await().token
-        SearchCredentials(idToken, appCheck)
+        SearchCredentials(idToken)
     }
 
     val isConfigured: Boolean get() = baseUrlProvider().isNotBlank()
@@ -57,7 +55,6 @@ object TinyFishSearchService {
                 conn = (URL("${baseUrlProvider().trimEnd('/')}/search?query=$q&language=$lang").openConnection() as HttpURLConnection).apply {
                     connectTimeout = connectTimeoutMs; readTimeout = readTimeoutMs
                     setRequestProperty("Authorization", "Bearer ${credentials.idToken}")
-                    setRequestProperty("X-Firebase-AppCheck", credentials.appCheckToken)
                     setRequestProperty("Accept", "application/json")
                 }
                 val code = conn!!.responseCode

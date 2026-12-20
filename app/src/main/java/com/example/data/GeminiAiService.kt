@@ -6,7 +6,6 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import com.example.security.AppLog
 import com.example.model.AttachedUserFile
-import com.example.security.AiAppCheckGuard
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -195,7 +194,6 @@ class GeminiAiService(
     ): Pair<String, String> {
         // A retry belongs to the same user request, so it does not use a second rate-limit slot.
         if (!isRetry) rateLimiter.acquireOrThrow(userKeyProvider())
-        AiAppCheckGuard.require()
         // LOW by default, MEDIUM when the user toggles deep thinking.
         val primaryLevel = if (deepThinking) ThinkingLevel.MEDIUM else ThinkingLevel.LOW
         val primary = buildTextModel(MODEL_PRIMARY_TEXT, levelThinking(primaryLevel), systemPrompt, maxTokens)
@@ -227,7 +225,6 @@ class GeminiAiService(
         isRetry: Boolean = false
     ): String {
         if (!isRetry) rateLimiter.acquireOrThrow(userKeyProvider())
-        AiAppCheckGuard.require()
         return withTimeout(VOICE_TIMEOUT_MS) {
             val chat = fastVoiceModel.startChat(history = history)
             val buffer = StringBuilder()
@@ -254,7 +251,6 @@ class GeminiAiService(
         preferFastOnly: Boolean = false
     ): String {
         rateLimiter.acquireOrThrow(userKeyProvider())
-        AiAppCheckGuard.require()
         if (preferFastOnly) {
             val fast = buildJsonModel(MODEL_FAST_TEXT, budgetThinking(0), systemPrompt, schema, maxTokens)
             return withTimeout(FALLBACK_TIMEOUT_MS) {

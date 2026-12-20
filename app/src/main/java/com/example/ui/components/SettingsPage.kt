@@ -105,7 +105,6 @@ import com.example.model.SystemVoiceOption
 import com.example.model.VoicePreset
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.security.AdminViewModel
-import com.example.security.readDebugAppCheckSecret
 import com.example.security.ParentSecurityRoute
 import com.example.security.ParentSecurityViewModel
 import com.example.ui.components.parentsecurity.ParentSecurityRoot
@@ -127,8 +126,7 @@ internal enum class SettingsSubPage {
     PERMISSIONS,
     ADS,
     ABOUT,
-    ADMIN,
-    DEBUG_TOOLS
+    ADMIN
 }
 
 @Composable
@@ -247,7 +245,6 @@ fun SettingsPage(
         SettingsSubPage.ADS -> if (isArabic) "الإعلانات" else "Ads Controls"
         SettingsSubPage.ABOUT -> if (isArabic) "عن التطبيق" else "About Dune"
         SettingsSubPage.ADMIN -> if (isArabic) "لوحة المشرف" else "Admin Dashboard"
-        SettingsSubPage.DEBUG_TOOLS -> if (isArabic) "تشخيص الاتصال" else "Connection diagnostics"
     }
 
     val headerSubtitle = when (currentPage) {
@@ -281,7 +278,6 @@ fun SettingsPage(
             val pending = adminState?.pendingCount ?: 0
             if (isArabic) "$total مستخدم · $pending قيد الانتظار" else "$total users · $pending pending"
         }
-        SettingsSubPage.DEBUG_TOOLS -> if (isArabic) "أدوات نسخة الاختبار" else "Debug build tools"
     }
 
     val activePageBg = if (currentPage == SettingsSubPage.PARENTAL) parentTokens.pageBackground else soft.sheetBg
@@ -532,10 +528,6 @@ fun SettingsPage(
                         )
                     }
 
-                    SettingsSubPage.DEBUG_TOOLS -> DebugAppCheckToolsSubPage(
-                        isArabic = isArabic,
-                        uiFont = uiFont
-                    )
                 }
             }
         }
@@ -586,71 +578,6 @@ fun SettingsPage(
             isTerms = kind == "terms",
             isArabic = isArabic,
             onDismiss = { activeLegalDialog = null }
-        )
-    }
-}
-
-@Composable
-private fun DebugAppCheckToolsSubPage(
-    isArabic: Boolean,
-    uiFont: FontFamily
-) {
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    var secret by remember { mutableStateOf<String?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var copied by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        loading = true
-        secret = readDebugAppCheckSecret(context)
-        loading = false
-    }
-
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Text(
-            text = if (isArabic) "رمز App Check الخاص بهذه النسخة" else "App Check debug token for this build",
-            style = MaterialTheme.typography.titleMedium.copy(fontFamily = uiFont, fontWeight = FontWeight.SemiBold),
-            color = DuneTheme.colors.headingInk
-        )
-        Text(
-            text = if (isArabic)
-                "هذا الرمز مخصص لنسخة Debug على هذا الهاتف. انسخه ثم افتح Firebase Console ← App Check ← تطبيق Android الخاص بـ Dune ← Manage debug tokens، وأضفه هناك. لا تشارك الرمز مع أي شخص."
-            else
-                "This token belongs to this Debug installation. Copy it, then open Firebase Console → App Check → your Dune Android app → Manage debug tokens and register it. Do not share the token with anyone.",
-            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = uiFont),
-            color = DuneTheme.colors.bodyInk
-        )
-        when {
-            loading -> Text(if (isArabic) "جارٍ تجهيز الرمز…" else "Preparing token…", fontFamily = uiFont)
-            secret.isNullOrBlank() -> Text(
-                if (isArabic) "تعذر إنشاء الرمز. أعد فتح التطبيق ثم حاول مرة أخرى." else "Could not create the token. Reopen the app and try again.",
-                fontFamily = uiFont, color = MaterialTheme.colorScheme.error
-            )
-            else -> {
-                Text(
-                    text = secret.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = DuneTheme.colors.headingInk
-                )
-                Button(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(secret.orEmpty()))
-                        copied = true
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(if (copied) { if (isArabic) "تم النسخ" else "Copied" } else { if (isArabic) "نسخ الرمز" else "Copy token" }, fontFamily = uiFont)
-                }
-            }
-        }
-        Text(
-            text = if (isArabic) "بعد تسجيل الرمز في Firebase، أغلق Dune وافتحه مجدداً ثم جرّب Gemini ولوحة الإدارة." else "After registering the token in Firebase, fully close and reopen Dune, then test Gemini and the admin dashboard.",
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = uiFont),
-            color = DuneTheme.colors.muted
         )
     }
 }
@@ -908,18 +835,6 @@ private fun SettingsOverviewContent(
                     onClick = { onNavigate(SettingsSubPage.ADS) }
                 )
                 SettingsInsetDivider()
-                if (BuildConfig.DEBUG) {
-                    SettingsNavRow(
-                        icon = Icons.Outlined.Security,
-                        title = if (isArabic) "إصلاح اتصال Firebase (Debug)" else "Firebase connection repair (Debug)",
-                        trailingHint = "App Check",
-                        trailingIsLtr = true,
-                        uiFont = uiFont,
-                        tag = "settings_nav_debug_tools",
-                        onClick = { onNavigate(SettingsSubPage.DEBUG_TOOLS) }
-                    )
-                    SettingsInsetDivider()
-                }
                 SettingsNavRow(
                     icon = Icons.Outlined.Info,
                     title = if (isArabic) "عن تطبيق Dune" else "About Dune",

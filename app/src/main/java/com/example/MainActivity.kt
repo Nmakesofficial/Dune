@@ -36,7 +36,6 @@ import com.example.security.FirebaseAccountDeletionExecutor
 import com.example.security.FirebaseParentAuthProvider
 import com.example.security.GoogleSignInController
 import com.example.security.ParentSecurityViewModel
-import com.example.security.configureAppCheck
 import com.example.ui.components.AccountApprovalGateScreen
 import com.example.ui.screens.DuneChatScreen
 import com.example.ui.screens.DuneLoginScreen
@@ -48,7 +47,6 @@ import kotlinx.coroutines.launch
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureAppCheck(this, intent)
         CrashlyticsReporter.configure(this)
         AppAnalytics.init(this)
         SymphonyPrompt.initialize()

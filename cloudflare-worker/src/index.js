@@ -90,12 +90,6 @@ export default {
         { iss: `https://securetoken.google.com/${pid}`, aud: pid });
     } catch { return json(401, "invalid_token", "Invalid ID token."); }
 
-    const ac = req.headers.get("x-firebase-appcheck");
-    if (!ac) return json(401, "app_check_missing", "App Check token missing.");
-    try {
-      await verifyJwt(ac, "https://firebaseappcheck.googleapis.com/v1/jwks",
-        { iss: `https://firebaseappcheck.googleapis.com/${pid}`, aud: `projects/${pid}` });
-    } catch { return json(401, "app_check_invalid", "Invalid App Check token."); }
 
     let body;
     try { body = JSON.parse(await req.text()); } catch { return json(400, "bad_json", "Invalid JSON."); }

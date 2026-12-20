@@ -8,7 +8,6 @@ import android.media.MediaPlayer
 import com.example.security.AppLog
 import com.example.data.GeminiAiService
 import com.example.data.GeminiRateLimiterRegistry
-import com.example.security.AiAppCheckGuard
 import com.example.security.CrashlyticsReporter
 import com.example.model.VoicePreset
 import com.google.firebase.Firebase
@@ -100,7 +99,6 @@ class GeminiTtsPlayer(context: Context) {
                 GeminiRateLimiterRegistry.getInstance(appContext).acquireOrThrow(
                     GeminiRateLimiterRegistry.currentUserKey()
                 )
-                AiAppCheckGuard.require()
                 val audioPart = withTimeout(TTS_TIMEOUT_MS) {
                     val response = requestModel.generateContent(
                         content {

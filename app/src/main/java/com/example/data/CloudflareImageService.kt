@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.util.Base64
 import com.example.security.AppLog
 import com.example.BuildConfig
-import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -93,8 +92,6 @@ class CloudflareImageService(context: Context) {
             ?: throw ImageEngineException("unauthenticated", 401, false, "Not signed in.")
         val idToken = user.getIdToken(forceToken).await().token
             ?: throw ImageEngineException("unauthenticated", 401, false, "No ID token.")
-        val appCheck = runCatching { FirebaseAppCheck.getInstance().getAppCheckToken(forceToken).await().token }
-            .getOrNull().orEmpty()
 
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -103,7 +100,6 @@ class CloudflareImageService(context: Context) {
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("Authorization", "Bearer $idToken")
-            if (appCheck.isNotEmpty()) setRequestProperty("X-Firebase-AppCheck", appCheck)
         }
         try {
             conn.outputStream.use { it.write(body) }
@@ -157,7 +153,7 @@ class CloudflareImageService(context: Context) {
             "rate_limited" -> AppError.RATE_LIMITED.message(isArabic)
             "blocked" -> if (isArabic) "توليد الصور غير مفعّل لحسابك. تواصل مع المشرف." else "Image generation is disabled for your account. Contact the admin."
             "hq_not_allowed" -> if (isArabic) "الجودة العالية غير مفعّلة لحسابك." else "High quality mode isn't enabled for your account."
-            "unauthenticated", "invalid_token", "app_check_missing", "app_check_invalid" -> AppError.AUTH.message(isArabic)
+            "unauthenticated", "invalid_token" -> AppError.AUTH.message(isArabic)
             "not_configured" -> if (isArabic) "خدمة الصور غير مُهيّأة في هذا الإصدار." else "Image service isn't configured in this build."
             else -> AppError.from(e).takeIf { it != AppError.UNKNOWN }?.message(isArabic)
                 ?: if (isArabic) "فشل توليد الصورة ولم تُخصم من حصتك. حاول مرة أخرى." else "Image generation failed and wasn't charged. Please try again."

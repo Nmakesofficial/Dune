@@ -43,9 +43,6 @@
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
 -dontwarn kotlinx.coroutines.debug.**
 
-# Firebase App Check (Play Integrity / Debug provider factories)
--keep class com.google.firebase.appcheck.** { *; }
-
 # Credential Manager / Google ID Sign-In (ServiceLoader & reflection-based credential providers)
 -keep class androidx.credentials.** { *; }
 -keep class com.google.android.libraries.identity.googleid.** { *; }

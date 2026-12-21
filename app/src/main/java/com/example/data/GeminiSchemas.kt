@@ -91,20 +91,20 @@ object GeminiSchemas {
     val devAgentSchema: Schema = Schema.obj(
         properties = mapOf(
             "projectName" to Schema.string("Short project name"),
-            "stackLabel" to Schema.string("Tech stack label e.g. Kotlin + Compose, HTML/CSS/JS, Python FastAPI"),
-            "summary" to Schema.string("Clear 2-3 sentence summary explaining what was built"),
-            "cliCommand" to Schema.string("Single command to run or test the project"),
+            "stackLabel" to Schema.string("EXACT tech stack requested by the user, e.g. React + Vite + TypeScript, Python FastAPI, C++20 CMake, Rust Cargo, Go, Kotlin Compose, SwiftUI, Flutter"),
+            "summary" to Schema.string("Clear 2-3 sentence summary explaining the exact stack and files created"),
+            "cliCommand" to Schema.string("Accurate command to install/build/run this specific stack (e.g. npm install && npm run dev, cargo run, cmake -B build && cmake --build build, python main.py, go run .)"),
             "files" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
-                        "path" to Schema.string("Relative file path such as index.html or src/Main.kt"),
-                        "language" to Schema.string("Language tag e.g. kotlin, html, css, js, python, json"),
-                        "content" to Schema.string("Complete, clean, runnable source file content")
+                        "path" to Schema.string("Relative file path matching the requested stack (e.g. src/App.tsx, src/main.rs, src/main.cpp, main.py, main.go, package.json, Cargo.toml, CMakeLists.txt)"),
+                        "language" to Schema.string("Exact language id matching file extension: tsx, jsx, typescript, javascript, python, cpp, c, rust, go, kotlin, java, swift, dart, csharp, sql, html, css, json, toml, yaml, cmake, bash, markdown"),
+                        "content" to Schema.string("Complete, idiomatic, runnable source file content in the requested language")
                     )
                 ),
-                description = "2 to 5 complete project files"
+                description = "2 to 10 complete project files in the EXACT language/framework the user asked for. Put the main source entry file FIRST (e.g. src/App.tsx before index.html)."
             ),
-            "editSteps" to Schema.array(Schema.string(), "3 to 5 brief step labels describing files created")
+            "editSteps" to Schema.array(Schema.string(), "3 to 7 brief step labels naming each key file created")
         )
     )
 
@@ -180,7 +180,7 @@ object GeminiSchemas {
     ): Pair<DevAgentProject, List<GeneratedFileAttachment>> {
         val obj = JSONObject(jsonString)
         val projectName = obj.optString("projectName").ifBlank { "DuneProject" }
-        val stackLabel = obj.optString("stackLabel").ifBlank { "Kotlin / Web" }
+        val rawStackLabel = obj.optString("stackLabel").trim()
         val summary = obj.optString("summary").trim()
         val filesArr = obj.optJSONArray("files") ?: JSONArray()
         val files = buildList {
@@ -189,17 +189,21 @@ object GeminiSchemas {
                 val path = f.optString("path").trim()
                 val content = f.optString("content")
                 if (path.isNotEmpty() && content.isNotBlank()) {
-                    add(DevFileItem(path = path, language = f.optString("language", "text"), content = content))
+                    val lang = inferLanguageFromPath(path, f.optString("language", ""))
+                    add(DevFileItem(path = path, language = lang, content = content))
                 }
             }
         }
+        val stackLabel = rawStackLabel.ifBlank { inferStackLabel(files) }
+        val entryFilePath = pickEntryFilePath(files, stackLabel)
+        val entryFile = files.firstOrNull { it.path == entryFilePath } ?: files.firstOrNull()
         val hasPython = files.any {
             it.path.endsWith(".py", ignoreCase = true) ||
                 it.path.endsWith(".ipynb", ignoreCase = true) ||
                 it.language.equals("python", ignoreCase = true)
         }
         val cliCommand = obj.optString("cliCommand").ifBlank {
-            if (hasPython) "colab-mcp run main.py" else "sync to Google Drive"
+            inferCliCommand(files, stackLabel, hasPython)
         }
         val editSteps = obj.optJSONArray("editSteps")?.toStringList().orEmpty()
             .ifEmpty { files.map { "Creating ${it.path}" } }
@@ -211,17 +215,18 @@ object GeminiSchemas {
             progressPercent = 100,
             completedSteps = editSteps.size,
             totalSteps = editSteps.size,
-            activeStage = if (isArabic) "جاهز للسحابة" else "Ready",
+            activeStage = if (isArabic) "جاهز للعرض والتصدير" else "Ready",
             cliCommand = cliCommand,
-            apiSnippet = files.firstOrNull()?.content?.lines()?.take(12)?.joinToString("\n").orEmpty(),
+            apiSnippet = entryFile?.content?.lines()?.take(14)?.joinToString("\n").orEmpty(),
             promptNote = promptNote,
             files = files,
-            selectedFilePath = files.firstOrNull()?.path.orEmpty(),
-            runLogs = listOf(
-                "[gemini] Generated ${files.size} source file(s) ($stackLabel)",
-                if (hasPython) "[colab-mcp] Ready to sync to Drive & run on Colab MCP"
-                else "[drive] Ready to sync to Google Drive workspace"
-            ),
+            selectedFilePath = entryFilePath,
+            runLogs = buildList {
+                add("[symphony] Built ${files.size} file(s) · Stack: $stackLabel")
+                if (entryFilePath.isNotBlank()) add("[viewer] Opening entry file: $entryFilePath")
+                if (hasPython) add("[colab-mcp] Ready to sync to Drive & run on Colab MCP")
+                else add("[export] Ready to copy, push to GitHub, save to Drive, or export ZIP")
+            },
             editSteps = editSteps,
             touchedFilePaths = files.map { it.path },
             isArabic = isArabic
@@ -238,6 +243,122 @@ object GeminiSchemas {
             zipEntries = files.associate { it.path to it.content }
         )
         return project to listOf(zipAttachment)
+    }
+
+    /** Infers canonical syntax/badge language id from file extension first, falling back to model label. */
+    fun inferLanguageFromPath(path: String, declared: String = ""): String {
+        val fileName = path.substringAfterLast('/').lowercase(Locale.ROOT)
+        val ext = fileName.substringAfterLast('.', missingDelimiterValue = "")
+        val byFile = when (fileName) {
+            "cmakelists.txt" -> "cmake"
+            "dockerfile" -> "dockerfile"
+            "makefile" -> "makefile"
+            "cargo.toml", "pyproject.toml", "wrangler.toml" -> "toml"
+            else -> null
+        }
+        if (byFile != null) return byFile
+        val byExt = when (ext) {
+            "tsx" -> "tsx"
+            "jsx" -> "jsx"
+            "ts", "mts", "cts" -> "typescript"
+            "js", "mjs", "cjs" -> "javascript"
+            "py", "pyw" -> "python"
+            "ipynb" -> "json"
+            "cpp", "cc", "cxx", "hpp", "hh", "hxx" -> "cpp"
+            "c", "h" -> "c"
+            "rs" -> "rust"
+            "go" -> "go"
+            "kt", "kts" -> "kotlin"
+            "java" -> "java"
+            "swift" -> "swift"
+            "dart" -> "dart"
+            "cs" -> "csharp"
+            "rb" -> "ruby"
+            "php" -> "php"
+            "sql" -> "sql"
+            "sh", "bash", "zsh" -> "bash"
+            "html", "htm" -> "html"
+            "css", "scss", "sass" -> "css"
+            "json" -> "json"
+            "toml" -> "toml"
+            "yaml", "yml" -> "yaml"
+            "xml" -> "xml"
+            "md", "markdown" -> "markdown"
+            "vue" -> "vue"
+            "svelte" -> "svelte"
+            else -> null
+        }
+        if (byExt != null) return byExt
+        return declared.trim().lowercase(Locale.ROOT).ifBlank { "text" }
+    }
+
+    /** Chooses the real primary source entry file instead of blindly opening index.html or README.md. */
+    fun pickEntryFilePath(files: List<DevFileItem>, stackLabel: String): String {
+        if (files.isEmpty()) return ""
+        val preferredNames = listOf(
+            "src/app.tsx", "src/app.jsx", "app.tsx", "app.jsx", "src/page.tsx", "app/page.tsx",
+            "src/app.vue", "src/app.svelte", "src/main.tsx", "src/main.jsx", "src/index.tsx",
+            "src/main.rs", "src/lib.rs", "main.rs",
+            "src/main.cpp", "main.cpp", "src/main.cc", "main.cc", "src/main.c", "main.c",
+            "main.py", "src/main.py", "app.py", "server.py", "main.go", "cmd/main.go",
+            "src/main.kt", "main.kt", "mainactivity.kt", "src/main.java", "main.java",
+            "main.swift", "contentview.swift", "lib/main.dart", "program.cs",
+            "src/index.ts", "index.ts", "src/server.ts", "src/worker.js", "src/index.js", "index.js", "server.js"
+        )
+        for (target in preferredNames) {
+            files.firstOrNull { it.path.equals(target, ignoreCase = true) }?.let { return it.path }
+        }
+        val sourceFile = files.firstOrNull { f ->
+            val l = f.language.lowercase(Locale.ROOT)
+            l in setOf("tsx", "jsx", "typescript", "javascript", "python", "cpp", "c", "rust", "go", "kotlin", "java", "swift", "dart", "csharp", "vue", "svelte") &&
+                !f.path.endsWith("config.js", ignoreCase = true) &&
+                !f.path.endsWith("config.ts", ignoreCase = true) &&
+                !f.path.endsWith("config.mjs", ignoreCase = true)
+        }
+        if (sourceFile != null) return sourceFile.path
+
+        val nonReadme = files.firstOrNull {
+            !it.path.endsWith(".md", ignoreCase = true) && !it.path.endsWith(".html", ignoreCase = true)
+        }
+        if (nonReadme != null && !stackLabel.contains("html", ignoreCase = true)) return nonReadme.path
+        return files.first().path
+    }
+
+    private fun inferStackLabel(files: List<DevFileItem>): String {
+        val langs = files.map { it.language.lowercase(Locale.ROOT) }.toSet()
+        return when {
+            "tsx" in langs -> "React + TypeScript"
+            "jsx" in langs -> "React + Vite"
+            "rust" in langs -> "Rust"
+            "cpp" in langs -> "C++"
+            "c" in langs -> "C"
+            "go" in langs -> "Go"
+            "python" in langs -> "Python"
+            "kotlin" in langs -> "Kotlin"
+            "swift" in langs -> "Swift"
+            "dart" in langs -> "Flutter / Dart"
+            "csharp" in langs -> "C#"
+            "java" in langs -> "Java"
+            "vue" in langs -> "Vue"
+            "svelte" in langs -> "Svelte"
+            "typescript" in langs -> "TypeScript"
+            "javascript" in langs -> "JavaScript"
+            else -> "HTML / CSS / JS"
+        }
+    }
+
+    private fun inferCliCommand(files: List<DevFileItem>, stackLabel: String, hasPython: Boolean): String {
+        val paths = files.map { it.path.lowercase(Locale.ROOT) }
+        return when {
+            paths.any { it.endsWith("cargo.toml") } -> "cargo run"
+            paths.any { it.endsWith("cmakelists.txt") } -> "cmake -B build && cmake --build build"
+            paths.any { it.endsWith(".cpp") || it.endsWith(".cc") } -> "g++ -std=c++20 -O2 main.cpp -o app && ./app"
+            paths.any { it.endsWith("go.mod") } || stackLabel.contains("Go", ignoreCase = true) -> "go run ."
+            paths.any { it.endsWith("package.json") } -> "npm install && npm run dev"
+            paths.any { it.endsWith("pubspec.yaml") } -> "flutter run"
+            hasPython -> "python main.py"
+            else -> "open index.html"
+        }
     }
 
     fun enrichSellerListing(base: SellerListingData, jsonString: String): SellerListingData {
@@ -264,9 +385,4 @@ object GeminiSchemas {
             .trim('_')
             .take(28)
             .ifBlank { fallback }
-
-    private fun formatDate(isArabic: Boolean): String = SimpleDateFormat(
-        if (isArabic) "d MMMM yyyy" else "MMMM d, yyyy",
-        if (isArabic) Locale.forLanguageTag("ar") else Locale.US
-    ).format(Date())
 }

@@ -194,7 +194,7 @@ fun CollapsibleThinkingBar(
 }
 
 /**
- * Horizontal row of downloadable AI-generated file cards (ZIP, KT, PY, DOC, SHEET CSV, NOTION MD).
+ * Horizontal row of downloadable AI-generated file cards (ZIP, KT, PY, DOC, SHEET CSV).
  */
 @Composable
 fun GeneratedFilesRow(

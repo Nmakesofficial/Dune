@@ -159,14 +159,15 @@ class GeminiAiService(
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
+        primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS,
         block: suspend (GenerativeModel) -> T
     ): Pair<T, String> {
         try {
-            val result = withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            val result = withTimeout(primaryTimeoutMs) { block(primary) }
             return result to MODEL_PRIMARY_TEXT
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            AppLog.w(TAG, "Primary model ($MODEL_PRIMARY_TEXT) timed out after ${PRIMARY_TIMEOUT_MS}ms; failing over to $MODEL_FAST_TEXT", e)
+            AppLog.w(TAG, "Primary model ($MODEL_PRIMARY_TEXT) timed out after ${primaryTimeoutMs}ms; failing over to $MODEL_FAST_TEXT", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -248,7 +249,9 @@ class GeminiAiService(
         promptContent: Content,
         schema: Schema,
         maxTokens: Int = 4096,
-        preferFastOnly: Boolean = false
+        preferFastOnly: Boolean = false,
+        thinkingLevel: ThinkingLevel = ThinkingLevel.LOW,
+        primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS
     ): String {
         rateLimiter.acquireOrThrow(userKeyProvider())
         if (preferFastOnly) {
@@ -261,9 +264,9 @@ class GeminiAiService(
                 buffer.toString().trim()
             }
         }
-        val primary = buildJsonModel(MODEL_PRIMARY_TEXT, levelThinking(ThinkingLevel.LOW), systemPrompt, schema, maxTokens)
+        val primary = buildJsonModel(MODEL_PRIMARY_TEXT, levelThinking(thinkingLevel), systemPrompt, schema, maxTokens)
         val fallback = buildJsonModel(MODEL_FAST_TEXT, budgetThinking(0), systemPrompt, schema, maxTokens)
-        val (json, _) = runWithFallback(primary, fallback) { model ->
+        val (json, _) = runWithFallback(primary, fallback, primaryTimeoutMs = primaryTimeoutMs) { model ->
             val buffer = StringBuilder()
             model.generateContentStream(promptContent).collect { chunk ->
                 buffer.append(chunk.text.orEmpty())
@@ -280,10 +283,11 @@ class GeminiAiService(
     suspend fun classifyReplyMode(userText: String): Pair<String, Boolean>? {
         val system = "You are the reply router of Symphony. Decide how the answer should be presented. " +
             "Default to CHAT: most messages (questions, explanations, advice, opinions, translation, casual talk, " +
-            "short writing, small code snippets) must be answered directly in chat. " +
+            "short conceptual answers, tiny inline snippets) must be answered directly in chat. " +
             "Choose another mode ONLY when the user clearly asks for that deliverable: " +
             "PAPER = long story/essay/reading paper; " +
-            "MARKET = live stock/crypto quote or chart; DEV_AGENT = build a complete multi-file app/project; " +
+            "MARKET = live stock/crypto quote or chart; " +
+            "DEV_AGENT = build, create, make, write, or scaffold an app, website, program, CLI, API, or multi-file project in ANY language (React, Next.js, Vue, Python, C++, C, Rust, Go, Kotlin, Java, Swift, Flutter, C#, HTML, etc.); " +
             "IMAGE_GEN = generate or draw an image; SHOPPING = compare products or prices to buy; " +
             "SELLER_STUDIO = create a store product listing; KNOWLEDGE = fact card about a specific person, place, restaurant or hotel. " +
             "When unsure, answer CHAT. Also set web=true when a live web lookup is needed."

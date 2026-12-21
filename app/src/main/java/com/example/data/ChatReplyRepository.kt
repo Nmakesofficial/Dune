@@ -31,7 +31,8 @@ data class ReplyResult(
     val generatedFiles: List<com.example.model.GeneratedFileAttachment> = emptyList(),
     val shoppingResults: com.example.model.ShoppingResultsData? = null,
     val sellerListing: com.example.model.SellerListingData? = null,
-    val knowledgePanel: com.example.model.KnowledgePanelData? = null
+    val knowledgePanel: com.example.model.KnowledgePanelData? = null,
+    val completedEditSteps: List<String> = emptyList()
 )
 
 /**

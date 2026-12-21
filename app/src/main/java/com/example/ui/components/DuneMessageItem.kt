@@ -441,7 +441,7 @@ private fun AssistantEditorialReply(
         return
     }
 
- & Stock Analysis card
+    // 2) Market & Stock Analysis card
     val market = message.marketChart
     if (market != null) {
         val sharePayload = remember(market) {

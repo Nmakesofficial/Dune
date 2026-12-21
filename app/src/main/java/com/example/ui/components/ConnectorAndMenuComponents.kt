@@ -1,16 +1,10 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -45,9 +39,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,19 +77,12 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.zIndex
 import com.example.R
-import com.example.model.ReplyMode
 import com.example.model.WorkspaceConnector
 import com.example.ui.theme.CairoFontFamily
-import com.example.ui.theme.InstrumentSerifFontFamily
 import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.DuneTheme
 
 private val OnlineGreenDot = Color(0xFF22C55E)
-
-private enum class ComposerMenuPage {
-    MAIN,
-    CONNECTORS
-}
 
 @Composable
 fun connectorTitle(connector: WorkspaceConnector): String = when (connector) {
@@ -108,7 +92,9 @@ fun connectorTitle(connector: WorkspaceConnector): String = when (connector) {
     WorkspaceConnector.DRIVE -> stringResource(R.string.connector_drive_name)
     WorkspaceConnector.COLAB_MCP -> stringResource(R.string.connector_colab_mcp_name)
     WorkspaceConnector.GITHUB -> stringResource(R.string.connector_github_name)
-    WorkspaceConnector.NOTION -> stringResource(R.string.connector_notion_name)
+    WorkspaceConnector.GMAIL -> stringResource(R.string.connector_gmail_name)
+    WorkspaceConnector.DOCS -> stringResource(R.string.connector_docs_name)
+    WorkspaceConnector.WEBSITE_MCP -> stringResource(R.string.connector_website_mcp_name)
 }
 
 @Composable
@@ -119,12 +105,14 @@ fun connectorDescription(connector: WorkspaceConnector): String = when (connecto
     WorkspaceConnector.DRIVE -> stringResource(R.string.connector_drive_desc)
     WorkspaceConnector.COLAB_MCP -> stringResource(R.string.connector_colab_mcp_desc)
     WorkspaceConnector.GITHUB -> stringResource(R.string.connector_github_desc)
-    WorkspaceConnector.NOTION -> stringResource(R.string.connector_notion_desc)
+    WorkspaceConnector.GMAIL -> stringResource(R.string.connector_gmail_desc)
+    WorkspaceConnector.DOCS -> stringResource(R.string.connector_docs_desc)
+    WorkspaceConnector.WEBSITE_MCP -> stringResource(R.string.connector_website_mcp_desc)
 }
 
 /**
  * Circular badge rendering the real uploaded icon drawables for Firebase, Google Sheets,
- * and Google Maps, plus crisp custom vector emblems for Drive, Colab MCP, GitHub, and Notion.
+ * and Google Maps, plus crisp custom vector emblems for Drive, Colab MCP, GitHub, Gmail, Docs, and Website MCP.
  */
 @Composable
 fun ConnectorCircleBadge(
@@ -139,9 +127,11 @@ fun ConnectorCircleBadge(
         WorkspaceConnector.SHEETS,
         WorkspaceConnector.MAPS,
         WorkspaceConnector.DRIVE,
-        WorkspaceConnector.COLAB_MCP -> Color(0xFFFFFFFF)
+        WorkspaceConnector.COLAB_MCP,
+        WorkspaceConnector.GMAIL,
+        WorkspaceConnector.DOCS -> Color(0xFFFFFFFF)
         WorkspaceConnector.GITHUB -> Color(0xFF171717)
-        WorkspaceConnector.NOTION -> Color(0xFF1E1E1D)
+        WorkspaceConnector.WEBSITE_MCP -> Color(0xFF1F2937)
     }
 
     Box(
@@ -282,18 +272,97 @@ fun ConnectorCircleBadge(
                     drawCircle(Color.White, radius = w * 0.13f, center = Offset(w * 0.30f, h * 0.78f))
                 }
             }
-            WorkspaceConnector.NOTION -> {
-                Text(
-                    text = "N",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = InstrumentSerifFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = (size.value * 0.56f).sp,
-                        lineHeight = (size.value * 0.6f).sp
-                    ),
-                    color = Color.White,
-                    maxLines = 1
-                )
+            WorkspaceConnector.GMAIL -> {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(size * 0.22f)
+                ) {
+                    val w = this.size.width
+                    val h = this.size.height
+                    val strokeW = (w * 0.14f).coerceAtLeast(1.8f)
+                    drawRoundRect(
+                        color = Color(0xFFEA4335),
+                        topLeft = Offset(w * 0.06f, h * 0.18f),
+                        size = Size(w * 0.88f, h * 0.64f),
+                        cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+                        style = Stroke(width = strokeW)
+                    )
+                    val flap = Path().apply {
+                        moveTo(w * 0.10f, h * 0.24f)
+                        lineTo(w * 0.50f, h * 0.56f)
+                        lineTo(w * 0.90f, h * 0.24f)
+                    }
+                    drawPath(
+                        path = flap,
+                        color = Color(0xFFEA4335),
+                        style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
+            }
+            WorkspaceConnector.DOCS -> {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(size * 0.22f)
+                ) {
+                    val w = this.size.width
+                    val h = this.size.height
+                    drawRoundRect(
+                        color = Color(0xFF4285F4),
+                        topLeft = Offset(w * 0.14f, h * 0.06f),
+                        size = Size(w * 0.72f, h * 0.88f),
+                        cornerRadius = CornerRadius(w * 0.14f, w * 0.14f)
+                    )
+                    val lineStroke = (w * 0.085f).coerceAtLeast(1.4f)
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(w * 0.30f, h * 0.34f),
+                        end = Offset(w * 0.70f, h * 0.34f),
+                        strokeWidth = lineStroke,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(w * 0.30f, h * 0.52f),
+                        end = Offset(w * 0.70f, h * 0.52f),
+                        strokeWidth = lineStroke,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = Color.White,
+                        start = Offset(w * 0.30f, h * 0.70f),
+                        end = Offset(w * 0.56f, h * 0.70f),
+                        strokeWidth = lineStroke,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+            WorkspaceConnector.WEBSITE_MCP -> {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(size * 0.21f)
+                ) {
+                    val w = this.size.width
+                    val h = this.size.height
+                    val sand = Color(0xFFD6A76F)
+                    val stroke = Stroke(width = (w * 0.10f).coerceAtLeast(1.5f), cap = StrokeCap.Round)
+                    drawCircle(color = sand, radius = w * 0.38f, center = Offset(w * 0.5f, h * 0.5f), style = stroke)
+                    drawLine(
+                        color = sand,
+                        start = Offset(w * 0.14f, h * 0.5f),
+                        end = Offset(w * 0.86f, h * 0.5f),
+                        strokeWidth = stroke.width * 0.8f
+                    )
+                    drawOval(
+                        color = sand,
+                        topLeft = Offset(w * 0.32f, h * 0.12f),
+                        size = Size(w * 0.36f, h * 0.76f),
+                        style = Stroke(width = stroke.width * 0.78f)
+                    )
+                    drawCircle(color = Color(0xFF34D399), radius = w * 0.13f, center = Offset(w * 0.80f, h * 0.22f))
+                }
             }
         }
     }
@@ -395,6 +464,7 @@ fun InConversationConnectorsPopup(
     activeConnectorIds: Set<String>,
     isGoogleWorkspaceAuthorized: Boolean = false,
     onConnectGoogleWorkspace: () -> Unit = {},
+    onManageConnectors: () -> Unit = {},
     onToggleConnector: (String) -> Unit,
     onToggleAll: () -> Unit,
     onDismiss: () -> Unit
@@ -496,22 +566,33 @@ fun InConversationConnectorsPopup(
             }
 
             Spacer(modifier = Modifier.height(6.dp))
-            WorkspaceOAuthStatusRow(
-                isAuthorized = isGoogleWorkspaceAuthorized,
-                fontFamily = uiFont,
-                onConnect = onConnectGoogleWorkspace,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-            )
-            Text(
-                text = stringResource(R.string.connectors_scope_notice),
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = uiFont,
-                    fontSize = 11.sp,
-                    textDirection = TextDirection.Content
-                ),
-                color = colors.muted.copy(alpha = 0.78f),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(soft.subtleFill)
+                    .clickable(role = Role.Button) {
+                        onDismiss()
+                        onManageConnectors()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("top_popover_manage_connectors_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.connectors_manage_cta),
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontFamily = uiFont,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.sp
+                    ),
+                    color = colors.headingInk
+                )
+                ThinChevronEndIcon(tint = colors.muted, modifier = Modifier.size(13.dp))
+            }
         }
     }
 }
@@ -531,6 +612,7 @@ fun ComposerControlsPopup(
     activeConnectorIds: Set<String>,
     isGoogleWorkspaceAuthorized: Boolean = false,
     onConnectGoogleWorkspace: () -> Unit = {},
+    onManageConnectors: () -> Unit = {},
     onDismiss: () -> Unit,
     onPickPhotosAndVideos: () -> Unit,
     onPickFiles: () -> Unit,
@@ -545,13 +627,10 @@ fun ComposerControlsPopup(
     val density = LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val uiFont = if (isRtl) CairoFontFamily else InterFontFamily
-    var currentPage by remember { mutableStateOf(ComposerMenuPage.MAIN) }
-
     val yOffsetPx = with(density) { (-54).dp.roundToPx() }
     val cardBg = soft.cardSurface
     val borderColor = soft.hairline
     val activeRowBg = soft.subtleFill
-    val slideSign = if (isRtl) -1 else 1
 
     Popup(
         alignment = Alignment.BottomStart,
@@ -559,9 +638,9 @@ fun ComposerControlsPopup(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true)
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .width(if (currentPage == ComposerMenuPage.CONNECTORS) 308.dp else 268.dp)
+                .width(264.dp)
                 .softPremiumSurface(
                     tokens = soft,
                     cornerRadius = 24.dp,
@@ -569,259 +648,141 @@ fun ComposerControlsPopup(
                     elevation = soft.popupShadow,
                     borderColor = borderColor
                 )
-                .animateContentSize(
-                    animationSpec = spring(
-                        dampingRatio = 0.88f,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                )
-                .testTag("composer_controls_popup")
+                .padding(horizontal = 10.dp, vertical = 10.dp)
+                .testTag("composer_controls_popup"),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            AnimatedContent(
-                targetState = currentPage,
-                transitionSpec = {
-                    val forward = targetState != ComposerMenuPage.MAIN
-                    val dir = if (forward) slideSign else -slideSign
-                    (slideInHorizontally(tween(190)) { it / 4 * dir } + fadeIn(tween(160)))
-                        .togetherWith(
-                            slideOutHorizontally(tween(150)) { -it / 5 * dir } + fadeOut(tween(120))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ComposerQuickCard(
+                    label = stringResource(R.string.composer_photos_videos),
+                    fontFamily = uiFont,
+                    tag = "menu_item_photos_videos",
+                    leadingIcon = { tint ->
+                        Icon(
+                            imageVector = Icons.Outlined.PhotoLibrary,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(22.dp)
                         )
+                    },
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onDismiss()
+                        onPickPhotosAndVideos()
+                    }
+                )
+                ComposerQuickCard(
+                    label = stringResource(R.string.composer_files),
+                    fontFamily = uiFont,
+                    tag = "menu_item_files",
+                    leadingIcon = { tint ->
+                        PaperclipAttachIcon(tint = tint, modifier = Modifier.size(21.dp))
+                    },
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onDismiss()
+                        onPickFiles()
+                    }
+                )
+            }
+
+            val connectedCount = activeConnectorIds.size
+            ComposerWideCard(
+                label = stringResource(R.string.composer_use_connectors),
+                fontFamily = uiFont,
+                isActive = false,
+                tag = "menu_item_use_connectors",
+                leadingIcon = { tint ->
+                    ThinConnectorsIcon(tint = tint, modifier = Modifier.size(19.dp))
                 },
-                label = "composer_menu_page"
-            ) { page ->
-                when (page) {
-                    ComposerMenuPage.MAIN -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                trailing = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (connectedCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(OnlineGreenDot.copy(alpha = 0.16f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                ComposerQuickCard(
-                                    label = stringResource(R.string.composer_photos_videos),
-                                    fontFamily = uiFont,
-                                    tag = "menu_item_photos_videos",
-                                    leadingIcon = { tint ->
-                                        Icon(
-                                            imageVector = Icons.Outlined.PhotoLibrary,
-                                            contentDescription = null,
-                                            tint = tint,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        onDismiss()
-                                        onPickPhotosAndVideos()
-                                    }
-                                )
-                                ComposerQuickCard(
-                                    label = stringResource(R.string.composer_files),
-                                    fontFamily = uiFont,
-                                    tag = "menu_item_files",
-                                    leadingIcon = { tint ->
-                                        PaperclipAttachIcon(tint = tint, modifier = Modifier.size(21.dp))
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        onDismiss()
-                                        onPickFiles()
-                                    }
-                                )
-                            }
-
-                            val connectedCount = activeConnectorIds.size
-                            ComposerWideCard(
-                                label = stringResource(R.string.composer_use_connectors),
-                                fontFamily = uiFont,
-                                isActive = false,
-                                tag = "menu_item_use_connectors",
-                                leadingIcon = { tint ->
-                                    ThinConnectorsIcon(tint = tint, modifier = Modifier.size(19.dp))
-                                },
-                                trailing = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        if (connectedCount > 0) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .background(OnlineGreenDot.copy(alpha = 0.16f))
-                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = "$connectedCount",
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontFamily = InterFontFamily,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontSize = 11.sp
-                                                    ),
-                                                    color = OnlineGreenDot
-                                                )
-                                            }
-                                        }
-                                        ThinChevronEndIcon(
-                                            tint = colors.muted,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                },
-                                onClick = { currentPage = ComposerMenuPage.CONNECTORS }
-                            )
-
-                            ComposerWideCard(
-                                label = stringResource(R.string.composer_agent_mode),
-                                fontFamily = uiFont,
-                                isActive = isAgentModeEnabled,
-                                tag = "menu_item_agent_mode",
-                                leadingIcon = { tint ->
-                                    ThinAgentModeIcon(tint = tint, modifier = Modifier.size(19.dp))
-                                },
-                                onClick = {
-                                    onToggleAgentMode()
-                                    onDismiss()
-                                }
-                            )
-
-                            HorizontalDivider(
-                                color = borderColor.copy(alpha = 0.85f),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                            )
-
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                ComposerMenuActionRow(
-                                    label = stringResource(R.string.composer_create_image),
-                                    fontFamily = uiFont,
-                                    isActive = isCreateImageMode,
-                                    activeBg = activeRowBg,
-                                    tag = "menu_item_create_image",
-                                    leadingIcon = { tint ->
-                                        ThinCreateImageIcon(tint = tint, modifier = Modifier.size(19.dp))
-                                    },
-                                    onClick = {
-                                        onToggleCreateImage()
-                                        onDismiss()
-                                    }
-                                )
-
-                                ComposerMenuActionRow(
-                                    label = stringResource(R.string.composer_ai_task),
-                                    fontFamily = uiFont,
-                                    isActive = false,
-                                    activeBg = activeRowBg,
-                                    tag = "menu_item_ai_task",
-                                    leadingIcon = { tint ->
-                                        BreadIcon(tint = tint, modifier = Modifier.size(19.dp))
-                                    },
-                                    onClick = {
-                                        onDismiss()
-                                        onOpenAiTask()
-                                    }
+                                Text(
+                                    text = "$connectedCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp
+                                    ),
+                                    color = OnlineGreenDot
                                 )
                             }
                         }
+                        ThinChevronEndIcon(
+                            tint = colors.muted,
+                            modifier = Modifier.size(14.dp)
+                        )
                     }
-
-                    ComposerMenuPage.CONNECTORS -> {
-                        val anyConnected = activeConnectorIds.isNotEmpty()
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 8.dp, end = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable(role = Role.Button) {
-                                            currentPage = ComposerMenuPage.MAIN
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    ThinChevronStartIcon(
-                                        tint = colors.primaryInk,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.connectors_title),
-                                        style = MaterialTheme.typography.titleSmall.copy(
-                                            fontFamily = uiFont,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 14.5.sp
-                                        ),
-                                        color = colors.headingInk
-                                    )
-                                }
-
-                                ToggleAllConnectorsPill(
-                                    anyConnected = anyConnected,
-                                    fontFamily = uiFont,
-                                    onClick = onToggleAllConnectors,
-                                    tag = "composer_connectors_toggle_all"
-                                )
-                            }
-
-                            HorizontalDivider(
-                                color = borderColor.copy(alpha = 0.8f),
-                                modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)
-                            )
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 286.dp)
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(horizontal = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                WorkspaceConnector.entries.forEach { connector ->
-                                    ConnectorToggleRow(
-                                        connector = connector,
-                                        enabled = connector.id in activeConnectorIds,
-                                        ringColor = borderColor,
-                                        fontFamily = uiFont,
-                                        onToggle = { onToggleConnector(connector.id) }
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(6.dp))
-                            WorkspaceOAuthStatusRow(
-                                isAuthorized = isGoogleWorkspaceAuthorized,
-                                fontFamily = uiFont,
-                                onConnect = onConnectGoogleWorkspace,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.connectors_scope_notice),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = uiFont,
-                                    fontSize = 10.5.sp,
-                                    textDirection = TextDirection.Content
-                                ),
-                                color = colors.muted.copy(alpha = 0.78f),
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-
+                },
+                onClick = {
+                    onDismiss()
+                    onManageConnectors()
                 }
+            )
+
+            ComposerWideCard(
+                label = stringResource(R.string.composer_agent_mode),
+                fontFamily = uiFont,
+                isActive = isAgentModeEnabled,
+                tag = "menu_item_agent_mode",
+                leadingIcon = { tint ->
+                    ThinAgentModeIcon(tint = tint, modifier = Modifier.size(19.dp))
+                },
+                onClick = {
+                    onToggleAgentMode()
+                    onDismiss()
+                }
+            )
+
+            HorizontalDivider(
+                color = borderColor.copy(alpha = 0.85f),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                ComposerMenuActionRow(
+                    label = stringResource(R.string.composer_create_image),
+                    fontFamily = uiFont,
+                    isActive = isCreateImageMode,
+                    activeBg = activeRowBg,
+                    tag = "menu_item_create_image",
+                    leadingIcon = { tint ->
+                        ThinCreateImageIcon(tint = tint, modifier = Modifier.size(19.dp))
+                    },
+                    onClick = {
+                        onToggleCreateImage()
+                        onDismiss()
+                    }
+                )
+
+                ComposerMenuActionRow(
+                    label = stringResource(R.string.composer_ai_task),
+                    fontFamily = uiFont,
+                    isActive = false,
+                    activeBg = activeRowBg,
+                    tag = "menu_item_ai_task",
+                    leadingIcon = { tint ->
+                        BreadIcon(tint = tint, modifier = Modifier.size(19.dp))
+                    },
+                    onClick = {
+                        onDismiss()
+                        onOpenAiTask()
+                    }
+                )
             }
         }
     }
@@ -1109,54 +1070,6 @@ private fun ToggleAllConnectorsPill(
         onClick = onClick,
         modifier = Modifier.testTag(tag)
     )
-}
-
-@Composable
-private fun WorkspaceOAuthStatusRow(
-    isAuthorized: Boolean,
-    fontFamily: FontFamily,
-    onConnect: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = DuneTheme.colors
-    val statusText = stringResource(
-        if (isAuthorized) R.string.workspace_oauth_connected else R.string.workspace_oauth_connect
-    )
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                if (isAuthorized) OnlineGreenDot.copy(alpha = 0.12f)
-                else if (colors.isDark) Color(0xFF282826) else Color(0xFFF2F2EE)
-            )
-            .clickable(enabled = !isAuthorized, role = Role.Button, onClick = onConnect)
-            .padding(horizontal = 10.dp, vertical = 7.dp)
-            .testTag("workspace_oauth_status_row"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(if (isAuthorized) OnlineGreenDot else Color(0xFFF9AB00))
-        )
-        Text(
-            text = statusText,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = fontFamily,
-                fontWeight = FontWeight.Medium,
-                fontSize = 11.5.sp,
-                textDirection = TextDirection.Content
-            ),
-            color = if (isAuthorized) OnlineGreenDot else colors.headingInk,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-    }
 }
 
 // ---------------------------------------------------------------------------

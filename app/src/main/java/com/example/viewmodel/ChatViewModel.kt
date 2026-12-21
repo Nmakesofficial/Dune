@@ -5,24 +5,44 @@ import android.content.Intent
 import com.example.security.AppLog
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AiTaskStore
 import com.example.data.AppAnalytics
 import com.example.data.AppError
 import com.example.data.ChatHistoryStore
 import com.example.data.ChatReplyRepository
 import com.example.data.ColabMcpClient
+import com.example.data.ConnectorResult
+import com.example.data.ConnectorsStore
+import com.example.data.CustomConnectorClient
+import com.example.data.CustomConnectorTemplateBuilder
+import com.example.data.CustomConnectorTokenRegistry
+import com.example.data.ExternalConnectorCredentials
+import com.example.data.FirebaseConnectorService
 import com.example.data.GeminiAiErrorMapper
 import com.example.data.GeminiChatReplyRepository
 import com.example.data.GeminiRateLimitException
+import com.example.data.GitHubConnectorService
 import com.example.data.GoogleDriveWorkspaceService
 import com.example.data.GoogleWorkspaceAuthManager
 import com.example.data.GoogleWorkspaceAuthStatus
+import com.example.data.GoogleWorkspaceTaskService
 import com.example.data.InputTooLargeException
+import com.example.data.MapsConnectorService
 import com.example.data.MarketDataService
 import com.example.data.NotebookFormatConverter
 import com.example.data.PreferencesRepository
+import com.example.data.SavedAiTaskData
+import com.example.data.SavedConnectorMetadata
+import com.example.data.WebsiteMcpClient
+import com.example.data.WebsiteMcpTemplateBuilder
+import com.example.data.WebsiteMcpTokenRegistry
 import com.example.data.WorkspaceAuthOutcome
 import com.example.security.CrashlyticsReporter
 import com.example.model.AdsPreferences
+import com.example.model.AiTaskCategory
+import com.example.model.AiTaskRunRecord
+import com.example.model.AiTaskRunStatus
+import com.example.model.AiTaskUiState
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
 import com.example.model.ArabicFontStyle
@@ -32,6 +52,14 @@ import com.example.model.ChatMessage
 import com.example.model.ChatRole
 import com.example.model.ChatSession
 import com.example.model.ChatUiState
+import com.example.model.ConnectorHubTab
+import com.example.model.CustomConnectorItem
+import com.example.model.CustomConnectorProtocol
+import com.example.model.CustomConnectorRuntime
+import com.example.model.CustomConnectorTool
+import com.example.model.ExternalConnectorsUiState
+import com.example.model.WebsiteMcpSite
+import com.example.model.WebsiteMcpTool
 import com.example.model.WorkspaceConnector
 import com.example.model.EnglishFontStyle
 import com.example.model.GeneratedImagePreview
@@ -49,6 +77,7 @@ import com.example.model.TrainingDataPrefs
 import com.example.model.VoicePreset
 import com.example.model.VoiceSessionState
 import com.example.model.WishlistItem
+import org.json.JSONObject
 import com.example.ui.theme.detectLanguagesInText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -75,8 +104,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val replyRepository: ChatReplyRepository = GeminiChatReplyRepository(application)
     private val preferencesRepository = PreferencesRepository(application)
     private val chatHistoryStore = ChatHistoryStore(application)
+    private val aiTaskStore = AiTaskStore(application)
+    private val connectorsStore = ConnectorsStore(application)
     private val googleDriveService = GoogleDriveWorkspaceService()
+    private val workspaceTaskService = GoogleWorkspaceTaskService()
     private val colabMcpClient = ColabMcpClient()
+    private val websiteMcpClient = WebsiteMcpClient()
+    private val gitHubService = GitHubConnectorService()
+    private val firebaseService = FirebaseConnectorService()
+    private val mapsService = MapsConnectorService()
+    private val customConnectorClient = CustomConnectorClient()
 
     private val _uiState = MutableStateFlow(ChatUiState(verseSeed = Random.nextInt(0, 1000)))
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
@@ -87,6 +124,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val historyOwner = MutableStateFlow<String?>(null)
     private var historyLoadJob: Job? = null
     private var pendingWorkspaceAction: (suspend (String) -> Unit)? = null
+    private var pendingTaskWorkspaceAction: (suspend (String) -> Unit)? = null
+    private var pendingConsentForTasks: Boolean = false
 
     private data class TurnOptions(
         val thinking: Boolean,
@@ -129,14 +168,38 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch { chatHistoryStore.save(previousUid, snapshot) }
         }
         historyOwner.value = null // pause autosave while the in-memory chats are swapped
+        pendingTaskWorkspaceAction = null
+        pendingConsentForTasks = false
+        WebsiteMcpTokenRegistry.clearAll()
+        ExternalConnectorCredentials.clearAll()
+        CustomConnectorTokenRegistry.clearAll()
         _uiState.update { it.withFreshChatContext(sessions = emptyList()) }
         if (normalized == null) return
         historyLoadJob = viewModelScope.launch {
             val saved = chatHistoryStore.load(normalized)
+            val savedTasks = aiTaskStore.load(normalized)
+            val savedConnMeta = connectorsStore.load(normalized)
             _uiState.update { state ->
                 // Keep anything the person already started while the saved chats were loading.
                 val extra = saved.filterNot { old -> state.sessions.any { it.id == old.id } }
-                state.copy(sessions = (state.sessions + extra).sortedByDescending { it.updatedAtMillis })
+                state.copy(
+                    sessions = (state.sessions + extra).sortedByDescending { it.updatedAtMillis },
+                    aiTaskState = state.aiTaskState.copy(
+                        connectedWebsites = savedTasks.websites.ifEmpty { state.aiTaskState.connectedWebsites },
+                        recentRuns = savedTasks.runs.ifEmpty { state.aiTaskState.recentRuns },
+                        selectedWebsiteId = state.aiTaskState.selectedWebsiteId
+                            ?: savedTasks.websites.firstOrNull()?.id
+                    ),
+                    connectorsState = state.connectorsState.copy(
+                        gitHubUsername = savedConnMeta.gitHubUsername,
+                        selectedGitHubRepoFullName = savedConnMeta.selectedGitHubRepo.ifBlank { null },
+                        firebaseProjectId = savedConnMeta.firebaseProjectId,
+                        firebaseCollection = savedConnMeta.firebaseCollection.ifBlank { "items" },
+                        mapsLastQuery = savedConnMeta.mapsLastQuery,
+                        customConnectors = savedConnMeta.customConnectors,
+                        selectedCustomConnectorId = savedConnMeta.customConnectors.firstOrNull()?.id
+                    )
+                )
             }
             historyOwner.value = normalized
         }
@@ -162,6 +225,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         transferSessionId = null,
         draftConnectorIds = emptySet(),
         isConnectorsPopoverOpen = false,
+        isConnectorsHubOpen = false,
+        connectorsState = ExternalConnectorsUiState(),
+        isAiTaskSheetOpen = false,
+        aiTaskState = AiTaskUiState(
+            isGoogleTaskAuthorized = GoogleWorkspaceAuthManager.taskStatus.value == GoogleWorkspaceAuthStatus.CONNECTED
+        ),
         replyMode = ReplyMode.CHAT,
         isAgentModeEnabled = false,
         isCreateImageMode = false,
@@ -185,6 +254,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             GoogleWorkspaceAuthManager.status.collect { status ->
                 _uiState.update {
                     it.copy(isGoogleWorkspaceAuthorized = status == GoogleWorkspaceAuthStatus.CONNECTED)
+                }
+            }
+        }
+        viewModelScope.launch {
+            GoogleWorkspaceAuthManager.taskStatus.collect { status ->
+                _uiState.update {
+                    it.copy(
+                        aiTaskState = it.aiTaskState.copy(
+                            isGoogleTaskAuthorized = status == GoogleWorkspaceAuthStatus.CONNECTED
+                        )
+                    )
                 }
             }
         }
@@ -291,6 +371,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (turningOn && (connectorId == WorkspaceConnector.DRIVE.id || connectorId == WorkspaceConnector.COLAB_MCP.id)) {
             ensureGoogleWorkspaceAuthorized(silentOnly = false)
+        } else if (turningOn && (connectorId == WorkspaceConnector.GMAIL.id || connectorId == WorkspaceConnector.DOCS.id || connectorId == WorkspaceConnector.SHEETS.id)) {
+            ensureGoogleTasksAuthorized(silentOnly = true)
         }
     }
 
@@ -334,10 +416,53 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onWorkspaceAuthorizationResult(data: Intent?) {
-        val outcome = GoogleWorkspaceAuthManager.handleAuthorizationActivityResult(getApplication(), data)
+        val forTasks = pendingConsentForTasks
+        pendingConsentForTasks = false
+        val outcome = GoogleWorkspaceAuthManager.handleAuthorizationActivityResult(
+            context = getApplication(),
+            data = data,
+            forTasks = forTasks
+        )
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        if (forTasks) {
+            val taskAction = pendingTaskWorkspaceAction
+            pendingTaskWorkspaceAction = null
+            when (outcome) {
+                is WorkspaceAuthOutcome.Authorized -> {
+                    if (taskAction != null) {
+                        viewModelScope.launch { taskAction(outcome.accessToken) }
+                    } else {
+                        updateAiTaskState {
+                            it.copy(
+                                isGoogleTaskAuthorized = true,
+                                errorMessage = null,
+                                statusMessage = if (isAr) {
+                                    "تم ربط Gmail وDocs وSheets بنجاح"
+                                } else {
+                                    "Gmail, Docs & Sheets connected"
+                                }
+                            )
+                        }
+                        when (_uiState.value.aiTaskState.activeTab) {
+                            AiTaskCategory.EMAIL -> refreshRecentEmails()
+                            AiTaskCategory.DOCS -> refreshRecentDocs()
+                            AiTaskCategory.SHEETS -> refreshRecentSheets()
+                            AiTaskCategory.WEBSITE_MCP -> Unit
+                        }
+                    }
+                }
+                is WorkspaceAuthOutcome.NeedsConsent -> Unit
+                is WorkspaceAuthOutcome.Unavailable -> {
+                    updateAiTaskState {
+                        it.copy(isBusy = false, errorMessage = outcome.message)
+                    }
+                }
+            }
+            return
+        }
+
         val pendingAction = pendingWorkspaceAction
         pendingWorkspaceAction = null
-        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
         when (outcome) {
             is WorkspaceAuthOutcome.Authorized -> {
                 if (pendingAction != null) {
@@ -372,6 +497,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 is WorkspaceAuthOutcome.NeedsConsent -> {
                     if (!silentOnly) {
+                        pendingConsentForTasks = false
                         pendingWorkspaceAction = onAuthorized
                         _uiState.update {
                             it.copy(
@@ -387,6 +513,1227 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+        }
+    }
+
+    private fun ensureGoogleTasksAuthorized(
+        silentOnly: Boolean,
+        onAuthorized: (suspend (String) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            when (val outcome = GoogleWorkspaceAuthManager.requestTaskAuthorization(getApplication())) {
+                is WorkspaceAuthOutcome.Authorized -> {
+                    updateAiTaskState { it.copy(isGoogleTaskAuthorized = true, errorMessage = null) }
+                    onAuthorized?.invoke(outcome.accessToken)
+                }
+                is WorkspaceAuthOutcome.NeedsConsent -> {
+                    if (!silentOnly) {
+                        pendingConsentForTasks = true
+                        pendingTaskWorkspaceAction = onAuthorized
+                        _uiState.update {
+                            it.copy(
+                                pendingConsentId = UUID.randomUUID().toString(),
+                                pendingConsentIntentSender = outcome.intentSender
+                            )
+                        }
+                    }
+                }
+                is WorkspaceAuthOutcome.Unavailable -> {
+                    if (!silentOnly) {
+                        updateAiTaskState {
+                            it.copy(isBusy = false, errorMessage = outcome.message)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- AI Task Action Hub (Gmail, Docs, Sheets, Website MCP) -----------------------------------
+
+    private fun updateAiTaskState(transform: (AiTaskUiState) -> AiTaskUiState) {
+        _uiState.update { it.copy(aiTaskState = transform(it.aiTaskState)) }
+    }
+
+    private fun persistAiTaskData() {
+        val uid = historyOwner.value
+        val snapshot = _uiState.value.aiTaskState
+        viewModelScope.launch {
+            aiTaskStore.save(
+                uid = uid,
+                data = SavedAiTaskData(
+                    websites = snapshot.connectedWebsites,
+                    runs = snapshot.recentRuns
+                )
+            )
+        }
+    }
+
+    private fun appendAiTaskRun(
+        category: AiTaskCategory,
+        title: String,
+        summary: String,
+        status: AiTaskRunStatus,
+        targetUrl: String? = null
+    ) {
+        val record = AiTaskRunRecord(
+            id = UUID.randomUUID().toString(),
+            category = category,
+            title = title.take(80),
+            resultSummary = summary.take(220),
+            status = status,
+            targetUrl = targetUrl,
+            timestampMillis = System.currentTimeMillis()
+        )
+        updateAiTaskState { state ->
+            state.copy(recentRuns = (listOf(record) + state.recentRuns).take(40))
+        }
+        persistAiTaskData()
+    }
+
+    fun openAiTaskSheet() {
+        _uiState.update {
+            it.copy(
+                isAiTaskSheetOpen = true,
+                aiTaskState = it.aiTaskState.copy(
+                    isGoogleTaskAuthorized = GoogleWorkspaceAuthManager.taskStatus.value == GoogleWorkspaceAuthStatus.CONNECTED,
+                    statusMessage = null,
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    fun dismissAiTaskSheet() {
+        _uiState.update { it.copy(isAiTaskSheetOpen = false) }
+    }
+
+    fun selectAiTaskTab(category: AiTaskCategory) {
+        updateAiTaskState {
+            it.copy(activeTab = category, statusMessage = null, errorMessage = null)
+        }
+    }
+
+    fun clearAiTaskMessages() {
+        updateAiTaskState { it.copy(statusMessage = null, errorMessage = null) }
+    }
+
+    // ---- External Connectors Hub (GitHub, Firebase Firestore, Live Maps, Workspace) ----
+
+    private fun updateConnectorsState(transform: (ExternalConnectorsUiState) -> ExternalConnectorsUiState) {
+        _uiState.update { it.copy(connectorsState = transform(it.connectorsState)) }
+    }
+
+    private fun persistConnectorMetadata() {
+        val uid = historyOwner.value
+        val s = _uiState.value.connectorsState
+        viewModelScope.launch {
+            connectorsStore.save(
+                uid,
+                SavedConnectorMetadata(
+                    gitHubUsername = s.gitHubUsername,
+                    selectedGitHubRepo = s.selectedGitHubRepoFullName.orEmpty(),
+                    firebaseProjectId = s.firebaseProjectId,
+                    firebaseCollection = s.firebaseCollection.ifBlank { "items" },
+                    mapsLastQuery = s.mapsLastQuery,
+                    customConnectors = s.customConnectors
+                )
+            )
+        }
+    }
+
+    fun openConnectorsHub(tab: ConnectorHubTab? = null) {
+        _uiState.update {
+            it.copy(
+                isConnectorsPopoverOpen = false,
+                isConnectorsHubOpen = true,
+                connectorsState = it.connectorsState.copy(
+                    activeTab = tab ?: ConnectorHubTab.CUSTOM,
+                    statusMessage = null,
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    fun dismissConnectorsHub() {
+        _uiState.update { it.copy(isConnectorsHubOpen = false) }
+    }
+
+    fun selectConnectorsHubTab(tab: ConnectorHubTab) {
+        updateConnectorsState {
+            it.copy(activeTab = tab, statusMessage = null, errorMessage = null)
+        }
+    }
+
+    fun connectGitHub(token: String) {
+        val clean = token.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
+            when (val userRes = gitHubService.verifyAndGetUser(clean)) {
+                is ConnectorResult.Error -> {
+                    updateConnectorsState { it.copy(isBusy = false, errorMessage = userRes.message) }
+                }
+                is ConnectorResult.Success -> {
+                    ExternalConnectorCredentials.gitHubToken = clean
+                    val reposRes = gitHubService.listRepos(clean)
+                    val repos = (reposRes as? ConnectorResult.Success)?.data.orEmpty()
+                    updateConnectorsState { state ->
+                        val picked = state.selectedGitHubRepoFullName
+                            ?.takeIf { full -> repos.any { it.fullName == full } }
+                            ?: repos.firstOrNull()?.fullName
+                        state.copy(
+                            isBusy = false,
+                            isGitHubConnected = true,
+                            gitHubUsername = userRes.data.login,
+                            gitHubAvatarUrl = userRes.data.avatarUrl,
+                            gitHubRepos = repos,
+                            selectedGitHubRepoFullName = picked,
+                            statusMessage = "Connected to GitHub as @${userRes.data.login} (${repos.size} repos).",
+                            errorMessage = (reposRes as? ConnectorResult.Error)?.message
+                        )
+                    }
+                    persistConnectorMetadata()
+                }
+            }
+        }
+    }
+
+    fun disconnectGitHub() {
+        ExternalConnectorCredentials.gitHubToken = null
+        updateConnectorsState {
+            it.copy(
+                isGitHubConnected = false,
+                gitHubRepos = emptyList(),
+                statusMessage = "GitHub disconnected and token cleared from memory.",
+                errorMessage = null
+            )
+        }
+    }
+
+    fun refreshGitHubRepos() {
+        val token = ExternalConnectorCredentials.gitHubToken ?: run {
+            updateConnectorsState { it.copy(errorMessage = "Connect GitHub first with a Personal Access Token.") }
+            return
+        }
+        viewModelScope.launch {
+            updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
+            when (val res = gitHubService.listRepos(token)) {
+                is ConnectorResult.Error -> updateConnectorsState { it.copy(isBusy = false, errorMessage = res.message) }
+                is ConnectorResult.Success -> {
+                    updateConnectorsState { state ->
+                        val picked = state.selectedGitHubRepoFullName
+                            ?.takeIf { full -> res.data.any { it.fullName == full } }
+                            ?: res.data.firstOrNull()?.fullName
+                        state.copy(
+                            isBusy = false,
+                            gitHubRepos = res.data,
+                            selectedGitHubRepoFullName = picked,
+                            statusMessage = "Loaded ${res.data.size} repositories."
+                        )
+                    }
+                    persistConnectorMetadata()
+                }
+            }
+        }
+    }
+
+    fun selectGitHubRepo(fullName: String) {
+        updateConnectorsState {
+            it.copy(selectedGitHubRepoFullName = fullName, statusMessage = "Selected $fullName", errorMessage = null)
+        }
+        persistConnectorMetadata()
+    }
+
+    fun createGitHubRepo(name: String, description: String, isPrivate: Boolean) {
+        val token = ExternalConnectorCredentials.gitHubToken ?: run {
+            updateConnectorsState { it.copy(errorMessage = "Connect GitHub first.") }
+            return
+        }
+        viewModelScope.launch {
+            updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
+            when (val res = gitHubService.createRepo(token, name, description, isPrivate)) {
+                is ConnectorResult.Error -> updateConnectorsState { it.copy(isBusy = false, errorMessage = res.message) }
+                is ConnectorResult.Success -> {
+                    val created = res.data
+                    updateConnectorsState { state ->
+                        state.copy(
+                            isBusy = false,
+                            gitHubRepos = listOf(created) + state.gitHubRepos,
+                            selectedGitHubRepoFullName = created.fullName,
+                            lastGitHubOutput = created.htmlUrl,
+                            statusMessage = "Created repository ${created.fullName}."
+                        )
+                    }
+                    persistConnectorMetadata()
+                }
+            }
+        }
+    }
+
+    fun pushDevProjectToGitHub(messageId: String) {
+        val state = _uiState.value
+        val msg = state.activeMessages.firstOrNull { it.id == messageId } ?: return
+        val project = msg.devProject ?: return
+        val token = ExternalConnectorCredentials.gitHubToken
+        if (token.isNullOrBlank() || !state.connectorsState.isGitHubConnected) {
+            openConnectorsHub(ConnectorHubTab.GITHUB)
+            updateConnectorsState {
+                it.copy(statusMessage = "Connect GitHub to push '${project.projectName}'.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
+            val existingRepo = _uiState.value.connectorsState.selectedGitHubRepo
+            val targetRepo = if (existingRepo != null) {
+                existingRepo
+            } else {
+                val repoName = GitHubConnectorService.sanitizeRepoName(project.projectName) ?: "dune-project"
+                when (val createRes = gitHubService.createRepo(token, repoName, project.summary, isPrivate = true)) {
+                    is ConnectorResult.Error -> {
+                        updateConnectorsState { it.copy(isBusy = false, errorMessage = createRes.message) }
+                        showStatusBanner("GitHub push failed: ${createRes.message}")
+                        return@launch
+                    }
+                    is ConnectorResult.Success -> {
+                        updateConnectorsState {
+                            it.copy(
+                                gitHubRepos = listOf(createRes.data) + it.gitHubRepos,
+                                selectedGitHubRepoFullName = createRes.data.fullName
+                            )
+                        }
+                        createRes.data
+                    }
+                }
+            }
+            when (val pushRes = gitHubService.pushFiles(
+                token = token,
+                owner = targetRepo.owner,
+                repo = targetRepo.name,
+                branch = targetRepo.defaultBranch,
+                files = project.files,
+                commitMessage = "Add ${project.projectName} (${project.stackLabel})"
+            )) {
+                is ConnectorResult.Error -> {
+                    updateConnectorsState { it.copy(isBusy = false, errorMessage = pushRes.message) }
+                    showStatusBanner("GitHub push failed: ${pushRes.message}")
+                }
+                is ConnectorResult.Success -> {
+                    updateConnectorsState {
+                        it.copy(
+                            isBusy = false,
+                            lastGitHubOutput = pushRes.data.repoUrl,
+                            statusMessage = "Pushed ${pushRes.data.pushedCount} files to ${pushRes.data.repoFullName}."
+                        )
+                    }
+                    showStatusBanner("Pushed ${pushRes.data.pushedCount} files to ${pushRes.data.repoFullName}")
+                    persistConnectorMetadata()
+                }
+            }
+        }
+    }
+
+    fun connectFirebase(projectId: String, tokenOrKey: String, isApiKey: Boolean, collection: String) {
+        val cleanProject = projectId.trim()
+        val cleanCollection = collection.trim().ifBlank { "items" }
+        val cleanSecret = tokenOrKey.trim()
+        viewModelScope.launch {
+            updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
+            val oauth = if (!isApiKey && cleanSecret.isNotBlank()) cleanSecret else null
+            val apiKey = if (isApiKey && cleanSecret.isNotBlank()) cleanSecret else null
+            when (val res = firebaseService.listDocuments(cleanProject, cleanCollection, oauth, apiKey)) {
+                is ConnectorResult.Error -> updateConnectorsState { it.copy(isBusy = false, errorMessage = res.message) }
+                is ConnectorResult.Success -> {
+                    ExternalConnectorCredentials.firebaseToken = oauth
+                    ExternalConnectorCredentials.firebaseApiKey = apiKey
+                    val mode = when {
+                        oauth != null -> "OAuth"
+                        apiKey != null -> "API Key"
+                        else -> "Public"
+                    }
+                    updateConnectorsState {
+                        it.copy(
+                            isBusy = false,
+                            isFirebaseConnected = true,
+                            firebaseProjectId = cleanProject,
+                            firebaseCollection = cleanCollection,
+                            firebaseAuthMode = mode,
+                            firebaseDocs = res.data,
+                            statusMessage = "Connected to $cleanProject/$cleanCollection (${res.data.size} docs)."
+                        )
+                    }
+                    persistConnectorMetadata()
+                }
+            }
+        }
+    }
+
+    fun disconnectFirebase() {
+        ExternalConnectorCredentials.firebaseToken = null
+        ExternalConnectorCredentials.firebaseApiKey = null
+        updateConnectorsState {
+            it.copy(
+                isFirebaseConnected = false,
+                firebaseDocs = emptyList(),
+                firebaseAuthMode = "",
+                statusMessage = "Firebase disconnected and credentials cleared from memory.",
+                errorMessage = null
+            )
+        }
+    }
+
+    fun loadFirebaseDocuments(projectId: String, collection: String) {
+        val cleanProject = projectId.trim()
+        val cleanCollection = collection.trim().ifBlank { "items" }
+        viewModelScope.launch {
+            updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
+            when (val res = firebaseService.listDocuments(
+                cleanProject,
+                cleanCollection,
+                ExternalConnectorCredentials.firebaseToken,
+                ExternalConnectorCredentials.firebaseApiKey
+            )) {
+                is ConnectorResult.Error -> updateConnectorsState { it.copy(isBusy = false, errorMessage = res.message) }
+                is ConnectorResult.Success -> {
+                    updateConnectorsState {
+                        it.copy(
+                            isBusy = false,
+                            firebaseProjectId = cleanProject,
+                            firebaseCollection = cleanCollection,
+                            firebaseDocs = res.data,
+                            statusMessage = "Loaded ${res.data.size} documents from $cleanCollection."
+                        )
+                    }
+                    persistConnectorMetadata()
+                }
+            }
+        }
+    }
+
+    fun createFirebaseDocument(projectId: String, collection: String, docId: String, jsonFields: String) {
+        val cleanProject = projectId.trim()
+        val cleanCollection = collection.trim().ifBlank { "items" }
+        viewModelScope.launch {
+            updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
+            when (val res = firebaseService.createDocument(
+                projectId = cleanProject,
+                collection = cleanCollection,
+                docId = docId.ifBlank { null },
+                jsonFields = jsonFields,
+                oauthToken = ExternalConnectorCredentials.firebaseToken,
+                apiKey = ExternalConnectorCredentials.firebaseApiKey
+            )) {
+                is ConnectorResult.Error -> updateConnectorsState { it.copy(isBusy = false, errorMessage = res.message) }
+                is ConnectorResult.Success -> {
+                    updateConnectorsState {
+                        it.copy(
+                            isBusy = false,
+                            firebaseDocs = listOf(res.data) + it.firebaseDocs,
+                            statusMessage = "Saved document '${res.data.id}' to $cleanCollection."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun setMapsApiKey(key: String) {
+        val clean = key.trim()
+        if (clean.isBlank()) return
+        ExternalConnectorCredentials.googleMapsApiKey = clean
+        updateConnectorsState {
+            it.copy(
+                isMapsCustomKeyActive = true,
+                statusMessage = "Google Places API key enabled for this session.",
+                errorMessage = null
+            )
+        }
+    }
+
+    fun clearMapsApiKey() {
+        ExternalConnectorCredentials.googleMapsApiKey = null
+        updateConnectorsState {
+            it.copy(
+                isMapsCustomKeyActive = false,
+                statusMessage = "Cleared Google Maps key. Using OpenStreetMap Live.",
+                errorMessage = null
+            )
+        }
+    }
+
+    fun searchMapsPlaces(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        viewModelScope.launch {
+            updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null, mapsLastQuery = clean) }
+            when (val res = mapsService.searchPlaces(clean, ExternalConnectorCredentials.googleMapsApiKey)) {
+                is ConnectorResult.Error -> updateConnectorsState { it.copy(isBusy = false, errorMessage = res.message) }
+                is ConnectorResult.Success -> {
+                    updateConnectorsState {
+                        it.copy(
+                            isBusy = false,
+                            mapsResults = res.data.results,
+                            mapsProviderLabel = res.data.providerLabel,
+                            statusMessage = "Found ${res.data.results.size} places via ${res.data.providerLabel}."
+                        )
+                    }
+                    persistConnectorMetadata()
+                }
+            }
+        }
+    }
+
+    // ---- Custom Connectors (Node.js, Python, Go, Rust, PHP, any HTTPS MCP / REST) ----
+
+    fun addCustomConnector(
+        name: String,
+        endpointUrl: String,
+        protocol: CustomConnectorProtocol,
+        runtime: CustomConnectorRuntime,
+        authHeaderName: String,
+        token: String
+    ) {
+        val cleanName = name.trim().take(60)
+        val cleanHeader = authHeaderName.trim().ifBlank { "Authorization" }
+        val cleanToken = token.trim()
+        if (cleanName.isBlank() || endpointUrl.isBlank()) return
+        val normalizedUrl = try {
+            CustomConnectorClient.normalizeAndValidateHttpsUrl(endpointUrl)
+        } catch (e: IllegalArgumentException) {
+            updateConnectorsState { it.copy(errorMessage = e.message ?: "Invalid HTTPS endpoint URL.") }
+            return
+        }
+        viewModelScope.launch {
+            updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
+            val id = UUID.randomUUID().toString()
+            when (val res = customConnectorClient.probeAndDiscover(
+                endpointUrl = normalizedUrl,
+                protocol = protocol,
+                authHeaderName = cleanHeader,
+                token = cleanToken.ifBlank { null }
+            )) {
+                is ConnectorResult.Error -> {
+                    updateConnectorsState { it.copy(isBusy = false, errorMessage = res.message) }
+                }
+                is ConnectorResult.Success -> {
+                    if (cleanToken.isNotBlank()) {
+                        CustomConnectorTokenRegistry.putToken(id, cleanToken)
+                    }
+                    val item = CustomConnectorItem(
+                        id = id,
+                        name = cleanName,
+                        endpointUrl = normalizedUrl,
+                        protocol = protocol,
+                        runtime = runtime,
+                        authHeaderName = cleanHeader,
+                        hasTokenInSession = cleanToken.isNotBlank(),
+                        isConnected = true,
+                        serverLabel = res.data.serverLabel,
+                        tools = res.data.tools,
+                        lastOutput = res.data.rawPreview.takeIf { it.isNotBlank() }
+                    )
+                    updateConnectorsState {
+                        it.copy(
+                            isBusy = false,
+                            customConnectors = listOf(item) + it.customConnectors,
+                            selectedCustomConnectorId = item.id,
+                            statusMessage = "Connected '$cleanName' (${res.data.tools.size} tool(s) discovered)."
+                        )
+                    }
+                    persistConnectorMetadata()
+                }
+            }
+        }
+    }
+
+    fun selectCustomConnector(connectorId: String) {
+        updateConnectorsState {
+            it.copy(selectedCustomConnectorId = connectorId, statusMessage = null, errorMessage = null)
+        }
+    }
+
+    fun reconnectCustomConnector(connectorId: String, newToken: String?) {
+        val item = _uiState.value.connectorsState.customConnectors.firstOrNull { it.id == connectorId } ?: return
+        val effectiveToken = newToken?.trim()?.takeIf { it.isNotBlank() }
+            ?: CustomConnectorTokenRegistry.getToken(connectorId)
+        viewModelScope.launch {
+            updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
+            when (val res = customConnectorClient.probeAndDiscover(
+                endpointUrl = item.endpointUrl,
+                protocol = item.protocol,
+                authHeaderName = item.authHeaderName,
+                token = effectiveToken
+            )) {
+                is ConnectorResult.Error -> {
+                    updateConnectorsState {
+                        it.copy(
+                            isBusy = false,
+                            errorMessage = res.message,
+                            customConnectors = it.customConnectors.map { c ->
+                                if (c.id == connectorId) c.copy(isConnected = false) else c
+                            }
+                        )
+                    }
+                }
+                is ConnectorResult.Success -> {
+                    if (!newToken.isNullOrBlank()) {
+                        CustomConnectorTokenRegistry.putToken(connectorId, newToken)
+                    }
+                    updateConnectorsState {
+                        it.copy(
+                            isBusy = false,
+                            customConnectors = it.customConnectors.map { c ->
+                                if (c.id == connectorId) {
+                                    c.copy(
+                                        isConnected = true,
+                                        hasTokenInSession = CustomConnectorTokenRegistry.hasToken(connectorId),
+                                        serverLabel = res.data.serverLabel,
+                                        tools = res.data.tools
+                                    )
+                                } else c
+                            },
+                            statusMessage = "Reconnected '${item.name}' (${res.data.tools.size} tool(s))."
+                        )
+                    }
+                    persistConnectorMetadata()
+                }
+            }
+        }
+    }
+
+    fun removeCustomConnector(connectorId: String) {
+        CustomConnectorTokenRegistry.removeToken(connectorId)
+        updateConnectorsState { state ->
+            val next = state.customConnectors.filterNot { it.id == connectorId }
+            state.copy(
+                customConnectors = next,
+                selectedCustomConnectorId = if (state.selectedCustomConnectorId == connectorId) next.firstOrNull()?.id else state.selectedCustomConnectorId,
+                statusMessage = "Custom connector removed and session token cleared.",
+                errorMessage = null
+            )
+        }
+        persistConnectorMetadata()
+    }
+
+    fun runCustomConnectorTool(connectorId: String, tool: CustomConnectorTool, argsJson: String) {
+        val item = _uiState.value.connectorsState.customConnectors.firstOrNull { it.id == connectorId } ?: return
+        val token = CustomConnectorTokenRegistry.getToken(connectorId)
+        viewModelScope.launch {
+            updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
+            when (val res = customConnectorClient.callTool(
+                endpointUrl = item.endpointUrl,
+                protocol = item.protocol,
+                tool = tool,
+                argumentsJson = argsJson,
+                authHeaderName = item.authHeaderName,
+                token = token
+            )) {
+                is ConnectorResult.Error -> {
+                    updateConnectorsState { it.copy(isBusy = false, errorMessage = res.message) }
+                }
+                is ConnectorResult.Success -> {
+                    val badge = if (res.data.success) "OK" else "ERR"
+                    val summary = "[$badge • ${tool.name} • ${res.data.durationMs}ms]\n${res.data.outputText}"
+                    updateConnectorsState { state ->
+                        state.copy(
+                            isBusy = false,
+                            customConnectors = state.customConnectors.map { c ->
+                                if (c.id == connectorId) c.copy(isConnected = res.data.success, lastOutput = summary) else c
+                            },
+                            statusMessage = if (res.data.success) "Ran '${tool.name}' (${res.data.durationMs}ms)." else "Tool returned an error."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun askAiWithCustomConnector(connectorId: String) {
+        val item = _uiState.value.connectorsState.customConnectors.firstOrNull { it.id == connectorId } ?: return
+        val toolsList = item.tools.take(8).joinToString(", ") { it.name }.ifBlank { "none listed yet" }
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val prompt = if (isAr) {
+            "استخدم الرابط المخصص '${item.name}' (${item.runtime.label}، ${item.protocol.label}) المتاح بالأدوات: $toolsList لمساعدتي في إدارة تطبيقي."
+        } else {
+            "Help me work with my custom ${item.runtime.label} connector '${item.name}' (${item.protocol.label}). Available tools: $toolsList."
+        }
+        sendConnectorPromptToChat(ConnectorHubTab.CUSTOM, prompt)
+    }
+
+    fun askAiBuildCustomConnector(runtime: CustomConnectorRuntime) {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val prompt = CustomConnectorTemplateBuilder.buildAiProjectPrompt(runtime, isAr)
+        sendConnectorPromptToChat(ConnectorHubTab.CUSTOM, prompt)
+    }
+
+    fun connectGoogleTasks() {
+        ensureGoogleTasksAuthorized(silentOnly = false) {
+            val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+            updateAiTaskState {
+                it.copy(
+                    isGoogleTaskAuthorized = true,
+                    errorMessage = null,
+                    statusMessage = if (isAr) {
+                        "تم ربط Gmail وDocs وSheets بنجاح"
+                    } else {
+                        "Gmail, Docs & Sheets connected"
+                    }
+                )
+            }
+            when (_uiState.value.aiTaskState.activeTab) {
+                AiTaskCategory.EMAIL -> refreshRecentEmails()
+                AiTaskCategory.DOCS -> refreshRecentDocs()
+                AiTaskCategory.SHEETS -> refreshRecentSheets()
+                AiTaskCategory.WEBSITE_MCP -> Unit
+            }
+        }
+    }
+
+    fun refreshRecentEmails() {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        ensureGoogleTasksAuthorized(silentOnly = false) { token ->
+            updateAiTaskState { it.copy(isBusy = true, errorMessage = null, statusMessage = null) }
+            runCatching {
+                workspaceTaskService.listRecentEmails(accessToken = token, maxResults = 8)
+            }.onSuccess { emails ->
+                updateAiTaskState {
+                    it.copy(
+                        isBusy = false,
+                        recentEmails = emails,
+                        statusMessage = if (isAr) {
+                            "تم تحديث ${emails.size} رسالة"
+                        } else {
+                            "Loaded ${emails.size} recent email(s)"
+                        }
+                    )
+                }
+                appendAiTaskRun(
+                    category = AiTaskCategory.EMAIL,
+                    title = if (isAr) "تحديث البريد" else "Refreshed inbox",
+                    summary = if (isAr) "${emails.size} رسالة حديثة" else "Loaded ${emails.size} recent message(s)",
+                    status = AiTaskRunStatus.DONE
+                )
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: if (isAr) "تعذّر جلب رسائل Gmail" else "Could not load Gmail messages"
+                updateAiTaskState { it.copy(isBusy = false, errorMessage = msg) }
+                appendAiTaskRun(AiTaskCategory.EMAIL, "Gmail sync", msg, AiTaskRunStatus.ERROR)
+            }
+        }
+    }
+
+    fun createDraftEmail(to: String, subject: String, body: String) {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        if (to.isBlank() || !to.contains('@')) {
+            updateAiTaskState {
+                it.copy(
+                    errorMessage = if (isAr) "أدخل بريداً إلكترونياً صحيحاً للمستلم" else "Enter a valid recipient email address."
+                )
+            }
+            return
+        }
+        ensureGoogleTasksAuthorized(silentOnly = false) { token ->
+            updateAiTaskState { it.copy(isBusy = true, errorMessage = null, statusMessage = null) }
+            runCatching {
+                workspaceTaskService.createDraftEmail(
+                    accessToken = token,
+                    to = to,
+                    subject = subject,
+                    body = body
+                )
+            }.onSuccess { draft ->
+                val msg = if (isAr) "تم حفظ المسودة إلى ${draft.to}" else "Saved draft to ${draft.to}"
+                updateAiTaskState { it.copy(isBusy = false, statusMessage = msg) }
+                appendAiTaskRun(
+                    category = AiTaskCategory.EMAIL,
+                    title = draft.subject,
+                    summary = msg,
+                    status = AiTaskRunStatus.DONE
+                )
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: if (isAr) "تعذّر إنشاء المسودة" else "Could not create Gmail draft"
+                updateAiTaskState { it.copy(isBusy = false, errorMessage = msg) }
+                appendAiTaskRun(AiTaskCategory.EMAIL, subject.ifBlank { "Draft" }, msg, AiTaskRunStatus.ERROR)
+            }
+        }
+    }
+
+    fun refreshRecentDocs() {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        ensureGoogleTasksAuthorized(silentOnly = false) { token ->
+            updateAiTaskState { it.copy(isBusy = true, errorMessage = null, statusMessage = null) }
+            runCatching {
+                workspaceTaskService.listRecentDocs(accessToken = token, pageSize = 10)
+            }.onSuccess { docs ->
+                updateAiTaskState {
+                    it.copy(
+                        isBusy = false,
+                        recentDocs = docs,
+                        statusMessage = if (isAr) "تم تحديث ${docs.size} مستند" else "Loaded ${docs.size} recent doc(s)"
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: if (isAr) "تعذّر جلب مستندات Google" else "Could not load Google Docs"
+                updateAiTaskState { it.copy(isBusy = false, errorMessage = msg) }
+            }
+        }
+    }
+
+    fun createGoogleDoc(title: String, initialText: String) {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        ensureGoogleTasksAuthorized(silentOnly = false) { token ->
+            updateAiTaskState { it.copy(isBusy = true, errorMessage = null, statusMessage = null) }
+            runCatching {
+                workspaceTaskService.createDocument(
+                    accessToken = token,
+                    title = title,
+                    initialText = initialText
+                )
+            }.onSuccess { created ->
+                val msg = if (isAr) "تم إنشاء المستند: ${created.title}" else "Created doc: ${created.title}"
+                updateAiTaskState { it.copy(isBusy = false, statusMessage = msg) }
+                appendAiTaskRun(
+                    category = AiTaskCategory.DOCS,
+                    title = created.title,
+                    summary = msg,
+                    status = AiTaskRunStatus.DONE,
+                    targetUrl = created.url
+                )
+                refreshRecentDocs()
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: if (isAr) "تعذّر إنشاء المستند" else "Could not create Google Doc"
+                updateAiTaskState { it.copy(isBusy = false, errorMessage = msg) }
+                appendAiTaskRun(AiTaskCategory.DOCS, title.ifBlank { "Google Doc" }, msg, AiTaskRunStatus.ERROR)
+            }
+        }
+    }
+
+    fun refreshRecentSheets() {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        ensureGoogleTasksAuthorized(silentOnly = false) { token ->
+            updateAiTaskState { it.copy(isBusy = true, errorMessage = null, statusMessage = null) }
+            runCatching {
+                workspaceTaskService.listRecentSpreadsheets(accessToken = token, pageSize = 10)
+            }.onSuccess { sheets ->
+                updateAiTaskState {
+                    it.copy(
+                        isBusy = false,
+                        recentSheets = sheets,
+                        statusMessage = if (isAr) "تم تحديث ${sheets.size} جدول" else "Loaded ${sheets.size} recent sheet(s)"
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: if (isAr) "تعذّر جلب جداول Google" else "Could not load Google Sheets"
+                updateAiTaskState { it.copy(isBusy = false, errorMessage = msg) }
+            }
+        }
+    }
+
+    fun createGoogleSheet(title: String, headersCsv: String, firstRowCsv: String) {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val headers = headersCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        val firstRow = firstRowCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        ensureGoogleTasksAuthorized(silentOnly = false) { token ->
+            updateAiTaskState { it.copy(isBusy = true, errorMessage = null, statusMessage = null) }
+            runCatching {
+                workspaceTaskService.createSpreadsheet(
+                    accessToken = token,
+                    title = title,
+                    headers = headers,
+                    initialRow = firstRow
+                )
+            }.onSuccess { created ->
+                val msg = if (isAr) "تم إنشاء الجدول: ${created.title}" else "Created sheet: ${created.title}"
+                updateAiTaskState { it.copy(isBusy = false, statusMessage = msg) }
+                appendAiTaskRun(
+                    category = AiTaskCategory.SHEETS,
+                    title = created.title,
+                    summary = msg,
+                    status = AiTaskRunStatus.DONE,
+                    targetUrl = created.url
+                )
+                refreshRecentSheets()
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: if (isAr) "تعذّر إنشاء الجدول" else "Could not create Google Sheet"
+                updateAiTaskState { it.copy(isBusy = false, errorMessage = msg) }
+                appendAiTaskRun(AiTaskCategory.SHEETS, title.ifBlank { "Google Sheet" }, msg, AiTaskRunStatus.ERROR)
+            }
+        }
+    }
+
+    fun appendSheetRow(spreadsheetId: String, rowCsv: String) {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val values = rowCsv.split(',').map { it.trim() }
+        if (spreadsheetId.isBlank() || values.all { it.isEmpty() }) {
+            updateAiTaskState {
+                it.copy(
+                    errorMessage = if (isAr) "اختر جدولاً وأدخل قيماً مفصولة بفاصلة" else "Select a sheet and enter comma-separated values."
+                )
+            }
+            return
+        }
+        ensureGoogleTasksAuthorized(silentOnly = false) { token ->
+            updateAiTaskState { it.copy(isBusy = true, errorMessage = null, statusMessage = null) }
+            runCatching {
+                workspaceTaskService.appendSheetRow(
+                    accessToken = token,
+                    spreadsheetId = spreadsheetId,
+                    values = values
+                )
+            }.onSuccess { updatedRange ->
+                val msg = if (isAr) "تمت إضافة صف إلى $updatedRange" else "Appended row to $updatedRange"
+                updateAiTaskState { it.copy(isBusy = false, statusMessage = msg) }
+                appendAiTaskRun(
+                    category = AiTaskCategory.SHEETS,
+                    title = if (isAr) "إضافة صف" else "Appended row",
+                    summary = msg,
+                    status = AiTaskRunStatus.DONE,
+                    targetUrl = "https://docs.google.com/spreadsheets/d/$spreadsheetId/edit"
+                )
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: if (isAr) "تعذّرت إضافة الصف" else "Could not append row"
+                updateAiTaskState { it.copy(isBusy = false, errorMessage = msg) }
+            }
+        }
+    }
+
+    fun buildWebsiteMcpStarter(siteName: String, goal: String) {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val (project, files) = WebsiteMcpTemplateBuilder.buildProject(
+            siteNameRaw = siteName,
+            siteGoalRaw = goal,
+            isArabic = isAr
+        )
+        val now = System.currentTimeMillis()
+        val msgId = UUID.randomUUID().toString()
+        val assistantMsg = ChatMessage(
+            id = msgId,
+            role = ChatRole.ASSISTANT,
+            headerTitle = project.projectName,
+            text = project.summary,
+            timestampMillis = now,
+            isArabicReply = isAr,
+            detectedLanguages = detectLanguagesInText(project.summary),
+            replyMode = ReplyMode.DEV_AGENT,
+            devProject = project,
+            generatedFiles = files
+        )
+        mutateActiveConnectors { it + WorkspaceConnector.WEBSITE_MCP.id }
+        _uiState.update { state ->
+            val targetId = if (state.isGhostMode) null else state.activeSessionId
+            if (state.isGhostMode) {
+                state.copy(
+                    ghostMessages = state.ghostMessages + assistantMsg,
+                    isAiTaskSheetOpen = false,
+                    openDevMessageId = msgId,
+                    statusBannerMessage = if (isAr) {
+                        "تم إنشاء مشروع الموقع مع خادم MCP المدمج"
+                    } else {
+                        "Website + MCP starter ready — deploy & connect in AI Tasks"
+                    }
+                )
+            } else if (targetId != null && state.sessions.any { it.id == targetId }) {
+                val updated = state.sessions.map { session ->
+                    if (session.id == targetId) {
+                        session.copy(
+                            messages = session.messages + assistantMsg,
+                            updatedAtMillis = now,
+                            activeConnectorIds = session.activeConnectorIds + WorkspaceConnector.WEBSITE_MCP.id
+                        )
+                    } else {
+                        session
+                    }
+                }.sortedByDescending { it.updatedAtMillis }
+                state.copy(
+                    sessions = updated,
+                    isAiTaskSheetOpen = false,
+                    openDevMessageId = msgId,
+                    statusBannerMessage = if (isAr) {
+                        "تم إنشاء مشروع الموقع مع خادم MCP المدمج"
+                    } else {
+                        "Website + MCP starter ready — deploy & connect in AI Tasks"
+                    }
+                )
+            } else {
+                val newSessionId = UUID.randomUUID().toString()
+                val newSession = ChatSession(
+                    id = newSessionId,
+                    title = project.projectName,
+                    messages = listOf(assistantMsg),
+                    updatedAtMillis = now,
+                    activeConnectorIds = state.draftConnectorIds + WorkspaceConnector.WEBSITE_MCP.id
+                )
+                state.copy(
+                    sessions = listOf(newSession) + state.sessions,
+                    activeSessionId = newSessionId,
+                    draftConnectorIds = emptySet(),
+                    isAiTaskSheetOpen = false,
+                    openDevMessageId = msgId,
+                    statusBannerMessage = if (isAr) {
+                        "تم إنشاء مشروع الموقع مع خادم MCP المدمج"
+                    } else {
+                        "Website + MCP starter ready — deploy & connect in AI Tasks"
+                    }
+                )
+            }
+        }
+        appendAiTaskRun(
+            category = AiTaskCategory.WEBSITE_MCP,
+            title = project.projectName,
+            summary = if (isAr) "مشروع موقع مع خادم MCP جاهز للنشر" else "Built deployable Website + /mcp Worker project",
+            status = AiTaskRunStatus.DONE
+        )
+    }
+
+    fun askAiToBuildWebsiteMcp(siteName: String, goal: String) {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val cleanName = siteName.trim().ifBlank { if (isAr) "موقعي" else "my website" }
+        val cleanGoal = goal.trim()
+        val prompt = if (isAr) {
+            buildString {
+                append("ابنِ موقع ويب كاملاً باسم \"$cleanName\" مع خادم MCP مدمج (/mcp) على Cloudflare Workers ")
+                append("يدعم المصادقة عبر Bearer Token وأدوات تعديل العنوان والأقسام والصفحات مباشرة من الذكاء الاصطناعي.")
+                if (cleanGoal.isNotEmpty()) append("\nالهدف: $cleanGoal")
+            }
+        } else {
+            buildString {
+                append("Build a complete website named \"$cleanName\" with a built-in Cloudflare Worker MCP server (`/mcp`) ")
+                append("protected by Bearer token auth and tools to inspect and update hero, sections, and pages directly from AI.")
+                if (cleanGoal.isNotEmpty()) append("\nGoal: $cleanGoal")
+            }
+        }
+        mutateActiveConnectors { it + WorkspaceConnector.WEBSITE_MCP.id }
+        _uiState.update {
+            it.copy(
+                isAiTaskSheetOpen = false,
+                isAgentModeEnabled = true,
+                isCreateImageMode = false,
+                replyMode = ReplyMode.DEV_AGENT,
+                inputText = prompt
+            )
+        }
+    }
+
+    fun connectWebsiteMcp(name: String, siteUrl: String, mcpUrl: String, token: String) {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val cleanMcpUrl = mcpUrl.trim()
+        if (cleanMcpUrl.isEmpty()) {
+            updateAiTaskState {
+                it.copy(errorMessage = if (isAr) "أدخل رابط خادم MCP بصيغة HTTPS" else "Enter an HTTPS MCP endpoint URL.")
+            }
+            return
+        }
+        val cleanSiteUrl = siteUrl.trim()
+        if (cleanSiteUrl.isNotEmpty() && !cleanSiteUrl.startsWith("https://", ignoreCase = true)) {
+            updateAiTaskState {
+                it.copy(errorMessage = if (isAr) "رابط الموقع يجب أن يبدأ بـ https://" else "Website URL must start with https://")
+            }
+            return
+        }
+        val cleanToken = token.trim().takeIf { it.isNotEmpty() }
+        viewModelScope.launch {
+            updateAiTaskState { it.copy(isBusy = true, errorMessage = null, statusMessage = null) }
+            runCatching {
+                val normalizedEndpoint = websiteMcpClient.normalizeAndValidateUrl(cleanMcpUrl)
+                val connectResult = websiteMcpClient.connectAndListTools(
+                    endpointUrl = normalizedEndpoint,
+                    bearerToken = cleanToken
+                )
+                normalizedEndpoint to connectResult
+            }.onSuccess { (normalizedEndpoint, result) ->
+                val existing = _uiState.value.aiTaskState.connectedWebsites.firstOrNull {
+                    it.mcpEndpointUrl.equals(normalizedEndpoint, ignoreCase = true)
+                }
+                val siteId = existing?.id ?: "site_${UUID.randomUUID().toString().take(8)}"
+                WebsiteMcpTokenRegistry.putToken(siteId, cleanToken)
+                val site = WebsiteMcpSite(
+                    id = siteId,
+                    name = name.trim().ifBlank { result.serverName }.take(60),
+                    siteUrl = cleanSiteUrl,
+                    mcpEndpointUrl = normalizedEndpoint,
+                    hasTokenInSession = cleanToken != null,
+                    isBuiltByDune = existing?.isBuiltByDune ?: false,
+                    tools = result.tools,
+                    lastConnectedAtMillis = System.currentTimeMillis(),
+                    lastStatus = "${result.tools.size} tools"
+                )
+                val nextSites = listOf(site) + _uiState.value.aiTaskState.connectedWebsites.filterNot { it.id == siteId }
+                mutateActiveConnectors { it + WorkspaceConnector.WEBSITE_MCP.id }
+                updateAiTaskState {
+                    it.copy(
+                        isBusy = false,
+                        connectedWebsites = nextSites,
+                        selectedWebsiteId = siteId,
+                        statusMessage = if (isAr) {
+                            "تم الربط بـ ${site.name} (${site.tools.size} أداة)"
+                        } else {
+                            "Connected to ${site.name} (${site.tools.size} tools discovered)"
+                        }
+                    )
+                }
+                appendAiTaskRun(
+                    category = AiTaskCategory.WEBSITE_MCP,
+                    title = site.name,
+                    summary = if (isAr) "تم اكتشاف ${site.tools.size} أداة MCP" else "Discovered ${site.tools.size} MCP tool(s)",
+                    status = AiTaskRunStatus.DONE,
+                    targetUrl = site.siteUrl.takeIf { it.isNotBlank() }
+                )
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: if (isAr) "تعذّر الاتصال بخادم MCP" else "Could not connect to Website MCP endpoint"
+                updateAiTaskState { it.copy(isBusy = false, errorMessage = msg) }
+                appendAiTaskRun(
+                    category = AiTaskCategory.WEBSITE_MCP,
+                    title = name.ifBlank { "Website MCP" },
+                    summary = msg,
+                    status = AiTaskRunStatus.ERROR
+                )
+            }
+        }
+    }
+
+    fun selectWebsiteMcp(siteId: String) {
+        updateAiTaskState { it.copy(selectedWebsiteId = siteId, lastToolOutput = null, errorMessage = null) }
+    }
+
+    fun refreshWebsiteMcpTools(site: WebsiteMcpSite) {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val token = WebsiteMcpTokenRegistry.getToken(site.id)
+        viewModelScope.launch {
+            updateAiTaskState { it.copy(isBusy = true, errorMessage = null, statusMessage = null) }
+            runCatching {
+                websiteMcpClient.connectAndListTools(site.mcpEndpointUrl, token)
+            }.onSuccess { result ->
+                val updatedSite = site.copy(
+                    tools = result.tools,
+                    hasTokenInSession = token != null,
+                    lastConnectedAtMillis = System.currentTimeMillis(),
+                    lastStatus = "${result.tools.size} tools"
+                )
+                updateAiTaskState { state ->
+                    state.copy(
+                        isBusy = false,
+                        connectedWebsites = state.connectedWebsites.map {
+                            if (it.id == site.id) updatedSite else it
+                        },
+                        statusMessage = if (isAr) {
+                            "تم تحديث أدوات ${site.name} (${result.tools.size})"
+                        } else {
+                            "Synced ${result.tools.size} tool(s) from ${site.name}"
+                        }
+                    )
+                }
+                persistAiTaskData()
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: if (isAr) "تعذّر مزامنة الأدوات" else "Could not sync MCP tools"
+                updateAiTaskState { it.copy(isBusy = false, errorMessage = msg) }
+            }
+        }
+    }
+
+    fun removeWebsiteMcp(siteId: String) {
+        WebsiteMcpTokenRegistry.removeToken(siteId)
+        updateAiTaskState { state ->
+            val remaining = state.connectedWebsites.filterNot { it.id == siteId }
+            state.copy(
+                connectedWebsites = remaining,
+                selectedWebsiteId = if (state.selectedWebsiteId == siteId) remaining.firstOrNull()?.id else state.selectedWebsiteId,
+                lastToolOutput = null
+            )
+        }
+        persistAiTaskData()
+    }
+
+    fun runWebsiteMcpTool(site: WebsiteMcpSite, tool: WebsiteMcpTool, args: JSONObject) {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val token = WebsiteMcpTokenRegistry.getToken(site.id)
+        viewModelScope.launch {
+            updateAiTaskState { it.copy(isBusy = true, errorMessage = null, statusMessage = null) }
+            runCatching {
+                websiteMcpClient.callTool(
+                    endpointUrl = site.mcpEndpointUrl,
+                    toolName = tool.name,
+                    arguments = args,
+                    bearerToken = token
+                )
+            }.onSuccess { result ->
+                updateAiTaskState {
+                    it.copy(
+                        isBusy = false,
+                        lastToolOutput = result.outputText,
+                        statusMessage = if (result.success) {
+                            if (isAr) "تم تنفيذ ${tool.name} (${result.durationMs}ms)" else "Ran ${tool.name} (${result.durationMs}ms)"
+                        } else null,
+                        errorMessage = if (!result.success) result.outputText.take(180) else null
+                    )
+                }
+                appendAiTaskRun(
+                    category = AiTaskCategory.WEBSITE_MCP,
+                    title = "${site.name}: ${tool.name}",
+                    summary = result.outputText.take(160),
+                    status = if (result.success) AiTaskRunStatus.DONE else AiTaskRunStatus.ERROR,
+                    targetUrl = site.siteUrl.takeIf { it.isNotBlank() }
+                )
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: if (isAr) "تعذّر تنفيذ الأداة" else "Tool execution failed"
+                updateAiTaskState { it.copy(isBusy = false, errorMessage = msg) }
+                appendAiTaskRun(
+                    category = AiTaskCategory.WEBSITE_MCP,
+                    title = "${site.name}: ${tool.name}",
+                    summary = msg,
+                    status = AiTaskRunStatus.ERROR
+                )
+            }
+        }
+    }
+
+    fun manageWebsiteInChat(site: WebsiteMcpSite) {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val toolList = site.tools.take(10).joinToString(", ") { it.name }.ifBlank { "get_site_content" }
+        val prompt = if (isAr) {
+            "ساعدني في إدارة موقعي \"${site.name}\" (${site.mcpEndpointUrl}). الأدوات المتاحة عبر MCP: $toolList. اقترح تحديثات واضحة للقسم الرئيسي والمحتوى."
+        } else {
+            "Help me manage my website \"${site.name}\" (${site.mcpEndpointUrl}). Available MCP tools: $toolList. Suggest updates and exact tool inputs."
+        }
+        mutateActiveConnectors { it + WorkspaceConnector.WEBSITE_MCP.id }
+        _uiState.update {
+            it.copy(
+                isAiTaskSheetOpen = false,
+                inputText = prompt
+            )
+        }
+    }
+
+    fun sendTaskPromptToChat(category: AiTaskCategory, prompt: String) {
+        val connectorId = when (category) {
+            AiTaskCategory.EMAIL -> WorkspaceConnector.GMAIL.id
+            AiTaskCategory.DOCS -> WorkspaceConnector.DOCS.id
+            AiTaskCategory.SHEETS -> WorkspaceConnector.SHEETS.id
+            AiTaskCategory.WEBSITE_MCP -> WorkspaceConnector.WEBSITE_MCP.id
+        }
+        mutateActiveConnectors { it + connectorId }
+        _uiState.update {
+            it.copy(
+                isAiTaskSheetOpen = false,
+                inputText = prompt.trim()
+            )
+        }
+    }
+
+    fun sendConnectorPromptToChat(tab: ConnectorHubTab, prompt: String) {
+        val connectorId = when (tab) {
+            ConnectorHubTab.CUSTOM -> WorkspaceConnector.WEBSITE_MCP.id
+            ConnectorHubTab.GITHUB -> WorkspaceConnector.GITHUB.id
+            ConnectorHubTab.FIREBASE -> WorkspaceConnector.FIREBASE.id
+            ConnectorHubTab.MAPS -> WorkspaceConnector.MAPS.id
+            ConnectorHubTab.WORKSPACE -> WorkspaceConnector.DRIVE.id
+        }
+        mutateActiveConnectors { it + connectorId }
+        _uiState.update {
+            it.copy(
+                isConnectorsHubOpen = false,
+                inputText = prompt.trim()
+            )
         }
     }
 
@@ -1159,9 +2506,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 WorkspaceConnector.DRIVE -> "Google Drive"
                 WorkspaceConnector.COLAB_MCP -> "Google Colab MCP"
                 WorkspaceConnector.GITHUB -> "GitHub"
-                WorkspaceConnector.NOTION -> "Notion"
+                WorkspaceConnector.GMAIL -> "Gmail"
+                WorkspaceConnector.DOCS -> "Google Docs"
+                WorkspaceConnector.WEBSITE_MCP -> "Website MCP"
             }
-        }
+        } + currentState.connectorsState.customConnectors
+            .filter { it.isConnected }
+            .map { c ->
+                val toolNames = c.tools.take(6).joinToString(", ") { it.name }
+                "Custom ${c.runtime.label} Connector '${c.name}' (${c.protocol.label})" +
+                    if (toolNames.isNotBlank()) " [tools: $toolNames]" else ""
+            }
         val now = System.currentTimeMillis()
         val userDetectedLangs = detectLanguagesInText(text)
 
@@ -1351,7 +2706,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val replyTimestamp = System.currentTimeMillis()
                 val devEditSteps = reply.devProject?.editSteps.orEmpty()
-                val liveSteps = devEditSteps
+                val liveSteps = if (reply.completedEditSteps.isNotEmpty()) reply.completedEditSteps else devEditSteps
                 val initialAssistantMessage = ChatMessage(
                     id = assistantMsgId,
                     role = ChatRole.ASSISTANT,
@@ -1951,17 +3306,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         replyJob?.cancel()
         pendingWorkspaceAction = null
+        pendingTaskWorkspaceAction = null
+        pendingConsentForTasks = false
         GoogleWorkspaceAuthManager.clearCachedToken()
+        WebsiteMcpTokenRegistry.clearAll()
+        ExternalConnectorCredentials.clearAll()
+        CustomConnectorTokenRegistry.clearAll()
         viewModelScope.launch { colabMcpClient.resetSession() }
         _uiState.update {
             it.copy(
                 isAccountSheetOpen = false,
                 isSettingsSheetOpen = false,
                 isArtifactsSheetOpen = false,
+                isAiTaskSheetOpen = false,
+                isConnectorsHubOpen = false,
+                connectorsState = ExternalConnectorsUiState(),
                 isVoiceModeOpen = false,
                 isGenerating = false,
                 streamingMessageId = null,
                 isGoogleWorkspaceAuthorized = false,
+                aiTaskState = AiTaskUiState(),
                 isSyncingDriveMessageId = null,
                 isRunningColabMessageId = null,
                 pendingConsentId = null,
@@ -1973,7 +3337,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun completeAccountDeletionReset() {
         replyJob?.cancel()
         historyLoadJob?.cancel()
-        historyOwner.value?.let { uid -> viewModelScope.launch { chatHistoryStore.clear(uid) } }
+        pendingWorkspaceAction = null
+        pendingTaskWorkspaceAction = null
+        pendingConsentForTasks = false
+        GoogleWorkspaceAuthManager.clearCachedToken()
+        WebsiteMcpTokenRegistry.clearAll()
+        ExternalConnectorCredentials.clearAll()
+        CustomConnectorTokenRegistry.clearAll()
+        historyOwner.value?.let { uid ->
+            viewModelScope.launch {
+                chatHistoryStore.clear(uid)
+                aiTaskStore.clear(uid)
+                connectorsStore.clear(uid)
+            }
+        }
         historyOwner.value = null
         _uiState.update {
             ChatUiState(

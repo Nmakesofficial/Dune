@@ -154,7 +154,6 @@
 
     <!-- Scientific Paper / Specimen Search -->
     <string name="cd_share_paper">Share</string>
-    <string name="cd_expand_paper">Open full screen</string>
 
     <!-- Story / Book / Editable Paper Reader -->
     <string name="paper_words_count">%1$d Words</string>
@@ -174,17 +173,12 @@
 
     <!-- Composer More Menu & Connectors -->
     <string name="cd_composer_more">More controls</string>
-    <string name="composer_add_photos_files">Add photos &amp; files</string>
     <string name="composer_agent_mode">Agent mode</string>
-    <string name="composer_use_connectors">Use connectors</string>
+    <string name="composer_use_connectors">Connectors</string>
     <string name="composer_create_image">Create image</string>
     <string name="composer_photos_videos">Photos &amp; videos</string>
     <string name="composer_files">Files</string>
     <string name="composer_ai_task">AI task</string>
-    <string name="composer_more">More</string>
-    <string name="composer_paper_writer">Story &amp; paper</string>
-    <string name="composer_voice_mode">Voice mode</string>
-    <string name="composer_app_settings">App settings</string>
     <string name="placeholder_agent_mode">Give the agent a task…</string>
     <string name="placeholder_image_mode">Describe an image to draft…</string>
 
@@ -206,26 +200,24 @@
     <string name="connector_colab_mcp_name">Google Colab MCP</string>
     <string name="connector_colab_mcp_desc">Cloud Python, AI &amp; GPU runtime</string>
     <string name="connector_github_name">GitHub</string>
-    <string name="connector_github_desc">Repos, issues &amp; PRs</string>
-    <string name="connector_notion_name">Notion</string>
-    <string name="connector_notion_desc">Workspace wiki &amp; notes</string>
+    <string name="connector_github_desc">Repos, code push &amp; files</string>
+    <string name="connector_gmail_name">Gmail</string>
+    <string name="connector_gmail_desc">Read recent emails &amp; draft replies</string>
+    <string name="connector_docs_name">Google Docs</string>
+    <string name="connector_docs_desc">Create &amp; manage live documents</string>
+    <string name="connector_website_mcp_name">Website MCP</string>
+    <string name="connector_website_mcp_desc">Build &amp; control websites via MCP</string>
+    <string name="connectors_manage_cta">Manage</string>
     <string name="workspace_oauth_connected">Google Workspace connected</string>
     <string name="workspace_oauth_connect">Connect Google</string>
 
     <!-- Login & Sign Up Screen -->
-    <string name="login_brand_title">DUNE</string>
-    <string name="login_tagline">Explore the sands</string>
-    <string name="login_welcome">Welcome</string>
-    <string name="login_subtitle">Sign in to continue</string>
     <string name="login_signup_welcome">Create account</string>
-    <string name="login_signup_subtitle">Join Dune to begin</string>
     <string name="login_name_hint">Full name</string>
     <string name="login_email_hint">Email address</string>
-    <string name="login_or_divider">OR</string>
     <string name="login_continue_google">Continue with Google</string>
     <string name="login_continue_email">Sign in with Email</string>
     <string name="login_signup_email">Create account with Email</string>
-    <string name="login_legal_prefix">By signing in, you agree to our</string>
     <string name="login_terms">Terms of Service</string>
     <string name="login_privacy">Privacy Policy</string>
     <string name="login_no_account">Don\'t have an account?</string>
@@ -248,8 +240,30 @@
     <string name="login_error_too_many_requests">Too many attempts. Please try again later.</string>
     <string name="login_error_network">No connection. Check your internet and try again.</string>
     <string name="login_error_unknown">Something went wrong. Please try again.</string>
-    <string name="cd_login_background">Desert dunes and sandstone cliffs with traveler and camel</string>
     <string name="cd_google_logo">Google logo</string>
     <string name="login_terms_body">By using Dune, you agree to use the app responsibly for lawful personal and professional tasks. Local conversations and workspace drafts stay on your device unless you explicitly export or share them.</string>
     <string name="login_privacy_body">Dune stores your preferences and local drafts on this device using Android DataStore, and uses Firebase Authentication, Cloud Firestore, Firebase AI Logic, and App Check when you sign in with Google or use cloud AI features. You can delete your account and local data anytime from the Account page.</string>
+    <string name="login_hero_headline">Think, build &amp; ship\nwith Dune</string>
+    <string name="login_hero_tap_legal">By continuing, you accept the</string>
+    <string name="login_step_signup">Sign up</string>
+    <string name="login_step_signin">Sign in</string>
+    <string name="login_choose_name_title">What should we call you?</string>
+    <string name="login_choose_name_subtitle">Personalize your Dune workspace in one second.</string>
+    <string name="login_choose_name_preview">Hi, %1$s</string>
+    <string name="login_choose_name_continue">Continue</string>
+    <string name="login_choose_name_error">Enter at least 2 characters for your name.</string>
+    <string name="login_email_step_greeting">Nice to meet you, %1$s</string>
+    <string name="login_email_step_subtitle">Finish with your email and a password.</string>
+    <string name="login_signin_step_title">Welcome back</string>
+    <string name="login_signin_step_subtitle">Sign in to pick up where you left off.</string>
+    <string name="login_edit_name">Edit name</string>
+    <string name="login_back_cd">Go back</string>
+    <string name="login_card_code_title">Build in any stack</string>
+    <string name="login_card_code_sub">React • Python • C++ • Rust</string>
+    <string name="login_card_tasks_title">AI Tasks &amp; MCP</string>
+    <string name="login_card_tasks_sub">Gmail • Docs • Sheets • Web</string>
+    <string name="login_card_connectors_title">Live connectors</string>
+    <string name="login_card_connectors_sub">GitHub • Firebase • Maps</string>
+    <string name="login_card_think_title">Deep thinking</string>
+    <string name="login_card_think_sub">Clear steps • EN &amp; AR</string>
 </resources>

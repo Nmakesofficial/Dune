@@ -35,6 +35,13 @@ class ExampleRobolectricTest {
         composeTestRule.waitUntil(timeoutMillis = 10_000L) {
             composeTestRule.onAllNodesWithTag("login_screen").fetchSemanticsNodes().isNotEmpty()
         }
+        composeTestRule.onNodeWithTag("login_signin_choice_button", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule.onAllNodesWithTag("login_email_input", useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
         composeTestRule.onNodeWithTag("login_email_input", useUnmergedTree = true).assertExists()
         composeTestRule.onNodeWithTag("login_password_input", useUnmergedTree = true).assertExists()
         composeTestRule.onNodeWithTag("login_forgot_password", useUnmergedTree = true).assertExists()
@@ -44,7 +51,16 @@ class ExampleRobolectricTest {
     @Test
     fun emptyEmailShowsValidationWithoutCallingFirebase() {
         composeTestRule.waitUntil(timeoutMillis = 10_000L) {
-            composeTestRule.onAllNodesWithTag("login_email_button").fetchSemanticsNodes().isNotEmpty()
+            composeTestRule.onAllNodesWithTag("login_signin_choice_button", useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("login_signin_choice_button", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+            composeTestRule.onAllNodesWithTag("login_email_button", useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .isNotEmpty()
         }
         // Invoke the semantics action instead of injecting a touch: the button can sit below the
         // visible area of the small Robolectric window, where a touch at its centre hits nothing.

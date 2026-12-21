@@ -5,12 +5,10 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -127,6 +125,9 @@ fun DevAgentFullScreenIde(
     colabAccelerator: String = "CPU",
     onToggleColabAccelerator: () -> Unit = {},
     onSyncToDrive: () -> Unit = {},
+    isGitHubConnected: Boolean = false,
+    isPushingGitHub: Boolean = false,
+    onPushToGitHub: () -> Unit = {},
     onRunColabMcp: (DevFileItem) -> Unit = {},
     onOpenExternalUrl: (String) -> Unit = {},
     onSelectFile: (String) -> Unit,
@@ -168,6 +169,11 @@ fun DevAgentFullScreenIde(
     val currentIndex = pagerState.currentPage.coerceIn(0, (files.size - 1).coerceAtLeast(0))
     val activeFile = files.getOrNull(currentIndex)
     val activeFileName = activeFile?.path?.substringAfterLast('/') ?: project.projectName
+    val activeLangTag = remember(activeFile?.path, activeFile?.language) {
+        activeFile?.let {
+            formatLanguageBadge(com.example.data.GeminiSchemas.inferLanguageFromPath(it.path, it.language))
+        }.orEmpty()
+    }
     val isPythonProject = remember(project.stackLabel, files, activeFile) {
         project.stackLabel.contains("python", ignoreCase = true) ||
             activeFile?.path?.endsWith(".py", ignoreCase = true) == true ||
@@ -446,15 +452,37 @@ fun DevAgentFullScreenIde(
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontFamily = fonts.latin,
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp,
+                                    fontSize = 14.5.sp,
                                     letterSpacing = (-0.2).sp,
                                     textDirection = TextDirection.Ltr
                                 ),
                                 color = iconInk,
                                 maxLines = 1,
                                 softWrap = false,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (activeLangTag.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (isDark) Color(0xFF2B2B2E) else colors.inputBg)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = activeLangTag,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = fonts.mono,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 9.5.sp,
+                                            textDirection = TextDirection.Ltr
+                                        ),
+                                        color = if (isDark) Color(0xFFD6A76F) else colors.accentSand,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -514,6 +542,56 @@ fun DevAgentFullScreenIde(
                                 fontSize = 12.sp
                             ),
                             color = if (driveSynced) MomentumGreen else iconInk,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isGitHubConnected) (if (isDark) Color(0xFF24292F) else Color(0xFF1F2328).copy(alpha = 0.08f))
+                                else pillBg
+                            )
+                            .border(
+                                0.6.dp,
+                                if (isGitHubConnected) iconInk.copy(alpha = 0.35f) else pillBorder,
+                                CircleShape
+                            )
+                            .clickable(enabled = !isPushingGitHub, role = Role.Button, onClick = onPushToGitHub)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .testTag("dev_ide_github_push_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (isPushingGitHub) {
+                            CircularProgressIndicator(
+                                strokeWidth = 1.8.dp,
+                                color = iconInk,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = null,
+                                tint = iconInk,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        Text(
+                            text = when {
+                                isPushingGitHub -> if (isArabic) "جارٍ الرفع..." else "Pushing..."
+                                isGitHubConnected -> if (isArabic) "رفع إلى GitHub" else "Push to GitHub"
+                                else -> if (isArabic) "ربط GitHub" else "GitHub"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = uiFont,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.sp
+                            ),
+                            color = iconInk,
                             maxLines = 1,
                             softWrap = false
                         )
@@ -1214,8 +1292,12 @@ fun DevAgentFullScreenIde(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    val rowLangTag = formatLanguageBadge(
+                                        com.example.data.GeminiSchemas.inferLanguageFromPath(file.path, file.language)
+                                    )
                                     Text(
                                         text = buildString {
+                                            if (rowLangTag.isNotBlank()) append("$rowLangTag · ")
                                             if (folder.isNotEmpty()) append("$folder · ")
                                             append("$linesCount lines")
                                         },
@@ -1437,9 +1519,12 @@ private fun ReadOnlyCodePage(
     isTouched: Boolean
 ) {
     val fonts = DuneTheme.fonts
+    val resolvedLang = remember(file.path, file.language) {
+        com.example.data.GeminiSchemas.inferLanguageFromPath(file.path, file.language)
+    }
     val lines = remember(file.content) { file.content.lines() }
-    val highlighted = remember(file.content, file.language, isDark) {
-        lines.map { highlightCodeLine(it, file.language, isDark) }
+    val highlighted = remember(file.content, resolvedLang, isDark) {
+        lines.map { highlightCodeLine(it, resolvedLang, isDark) }
     }
     val gutterWidth = if (lines.size >= 100) 40.dp else 32.dp
 
@@ -1582,15 +1667,54 @@ private fun EditableCodePage(
     }
 }
 
+private fun formatLanguageBadge(lang: String): String = when (lang.lowercase()) {
+    "tsx" -> "TSX"
+    "jsx" -> "JSX"
+    "typescript", "ts" -> "TS"
+    "javascript", "js" -> "JS"
+    "python", "py" -> "PY"
+    "cpp" -> "C++"
+    "c" -> "C"
+    "rust", "rs" -> "RS"
+    "go" -> "GO"
+    "kotlin", "kt" -> "KT"
+    "java" -> "JAVA"
+    "swift" -> "SWIFT"
+    "dart" -> "DART"
+    "csharp", "cs" -> "C#"
+    "ruby", "rb" -> "RB"
+    "php" -> "PHP"
+    "sql" -> "SQL"
+    "bash", "sh" -> "SH"
+    "html" -> "HTML"
+    "css" -> "CSS"
+    "json" -> "JSON"
+    "toml" -> "TOML"
+    "yaml" -> "YAML"
+    "xml" -> "XML"
+    "cmake" -> "CMAKE"
+    "dockerfile" -> "DOCKER"
+    "makefile" -> "MAKE"
+    "vue" -> "VUE"
+    "svelte" -> "SVELTE"
+    "markdown", "md" -> "MD"
+    else -> lang.uppercase().take(6)
+}
+
 private val KEYWORD_REGEX = Regex(
-    "\\b(import|export|from|default|const|let|var|function|return|async|await|if|else|for|while|switch|case|break|new|try|catch|throw|type|interface|class|extends|implements|true|false|null|undefined|fun|val|data|sealed|object|package|when|override|private|public|internal|suspend|def|elif|pass|with|as|in|not|and|or|None|True|False)\\b"
+    "\\b(import|export|from|default|const|let|var|function|return|async|await|if|else|for|while|do|switch|case|break|continue|new|try|catch|finally|throw|type|interface|class|extends|implements|enum|struct|union|namespace|using|template|typename|public|private|protected|internal|static|final|abstract|virtual|override|constexpr|inline|auto|void|int|long|short|float|double|char|bool|boolean|byte|string|String|size_t|std|vector|map|set|unique_ptr|shared_ptr|nullptr|true|false|null|undefined|fun|val|data|sealed|object|package|when|suspend|companion|fn|mut|pub|mod|use|impl|trait|where|match|loop|ref|move|crate|self|Self|super|unsafe|extern|Result|Option|Some|None|Ok|Err|Vec|Box|Arc|Rc|i8|i16|i32|i64|u8|u16|u32|u64|usize|f32|f64|str|func|defer|go|chan|select|range|fallthrough|def|elif|pass|with|as|in|not|and|or|lambda|yield|global|nonlocal|True|False|SELECT|FROM|WHERE|INSERT|UPDATE|DELETE|CREATE|TABLE|DROP|ALTER|JOIN|INDEX|PRIMARY|KEY|NULL|AND|OR|ORDER|BY|GROUP|LIMIT|VALUES|INTO|SET|actor|guard|protocol|extension|throws|rethrows|widget|build|final|late|dynamic|required|echo|foreach|readonly|typedef)\\b"
 )
 private val STRING_REGEX = Regex("(\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|`(?:\\\\.|[^`\\\\])*`)")
-private val NUMBER_REGEX = Regex("\\b\\d+(?:\\.\\d+)?\\b")
+private val NUMBER_REGEX = Regex("\\b(?:0x[0-9A-Fa-f]+|\\d+(?:\\.\\d+)?(?:[uUlLfF]+)?)\\b")
 private val ANNOTATION_REGEX = Regex("@[A-Za-z_][A-Za-z0-9_]*")
+private val CPP_PREPROCESSOR_REGEX = Regex("^\\s*#\\s*(include|define|ifdef|ifndef|endif|pragma|if|else|elif|undef)\\b.*")
+private val RUST_ATTR_REGEX = Regex("^\\s*#!?\\[[^\\]]+\\]")
+private val RUST_MACRO_REGEX = Regex("\\b[a-z_][a-z0-9_]*!")
+private val TAG_NAME_REGEX = Regex("</?[A-Za-z][A-Za-z0-9._-]*")
 
 /**
- * Restrained, high-contrast editorial syntax highlighting suited for pure-black and light surfaces.
+ * High-contrast multi-language syntax highlighter covering React/TSX/JSX, TypeScript, JS,
+ * Python, C/C++, Rust, Go, Kotlin, Java, Swift, Dart, C#, SQL, Shell, HTML, CSS, JSON, TOML, YAML.
  */
 private fun highlightCodeLine(
     line: String,
@@ -1603,16 +1727,40 @@ private fun highlightCodeLine(
     val stringInk = if (isDark) Color(0xFF9AD4A8) else Color(0xFF1F7A3E)
     val numberInk = if (isDark) Color(0xFFE8BE84) else Color(0xFF9E5A0B)
     val annotationInk = if (isDark) Color(0xFFD6A8FF) else Color(0xFF6E38B5)
+    val tagInk = if (isDark) Color(0xFF7CC4FA) else Color(0xFF0B63A3)
 
     if (line.isEmpty()) return AnnotatedString(" ")
 
+    val lang = language.lowercase()
     val trimmed = line.trimStart()
-    val isPy = language.equals("python", ignoreCase = true)
-    if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*") || (isPy && trimmed.startsWith("#"))) {
+    val usesHashComment = lang in setOf("python", "toml", "yaml", "bash", "cmake", "dockerfile", "makefile", "ruby")
+    val isMarkup = lang in setOf("html", "xml", "vue", "svelte", "tsx", "jsx")
+    val isSql = lang == "sql"
+    val isCppLike = lang in setOf("cpp", "c")
+    val isRust = lang == "rust"
+
+    if (trimmed.startsWith("//") ||
+        trimmed.startsWith("/*") ||
+        trimmed.startsWith("*") ||
+        (isMarkup && trimmed.startsWith("<!--")) ||
+        (isSql && trimmed.startsWith("--")) ||
+        (usesHashComment && trimmed.startsWith("#"))
+    ) {
         return buildAnnotatedString {
             pushStyle(SpanStyle(color = commentInk))
             append(line)
             pop()
+        }
+    }
+
+    if (isCppLike && CPP_PREPROCESSOR_REGEX.containsMatchIn(line)) {
+        return buildAnnotatedString {
+            pushStyle(SpanStyle(color = annotationInk))
+            append(line)
+            pop()
+            STRING_REGEX.findAll(line).forEach { m ->
+                addStyle(SpanStyle(color = stringInk), m.range.first, m.range.last + 1)
+            }
         }
     }
 
@@ -1627,6 +1775,19 @@ private fun highlightCodeLine(
         KEYWORD_REGEX.findAll(line).forEach { m ->
             addStyle(SpanStyle(color = keywordInk, fontWeight = FontWeight.Medium), m.range.first, m.range.last + 1)
         }
+        if (isMarkup) {
+            TAG_NAME_REGEX.findAll(line).forEach { m ->
+                addStyle(SpanStyle(color = tagInk, fontWeight = FontWeight.Medium), m.range.first, m.range.last + 1)
+            }
+        }
+        if (isRust) {
+            RUST_ATTR_REGEX.findAll(line).forEach { m ->
+                addStyle(SpanStyle(color = annotationInk), m.range.first, m.range.last + 1)
+            }
+            RUST_MACRO_REGEX.findAll(line).forEach { m ->
+                addStyle(SpanStyle(color = annotationInk), m.range.first, m.range.last + 1)
+            }
+        }
         ANNOTATION_REGEX.findAll(line).forEach { m ->
             addStyle(SpanStyle(color = annotationInk), m.range.first, m.range.last + 1)
         }
@@ -1634,8 +1795,11 @@ private fun highlightCodeLine(
             addStyle(SpanStyle(color = stringInk), m.range.first, m.range.last + 1)
         }
 
-        // Trailing inline comment outside string literals
-        val commentToken = if (isPy) "#" else "//"
+        val commentToken = when {
+            usesHashComment -> "#"
+            isSql -> "--"
+            else -> "//"
+        }
         val commentIdx = findUnquotedCommentIndex(line, commentToken)
         if (commentIdx >= 0) {
             addStyle(SpanStyle(color = commentInk), commentIdx, line.length)

@@ -14,7 +14,7 @@ import java.util.UUID
 
 /**
  * Generates structured interactive payloads for Developer Live Agent mode,
- * inline AI-created files (ZIP / code / docs / CSV / Notion), inline image previews,
+ * inline AI-created files (ZIP / code / docs / CSV), inline image previews,
  * Shopping comparison cards (with real retailer URLs), Seller/Dropshipping studio listings,
  * and collapsible Thinking notes.
  */
@@ -783,7 +783,6 @@ def run_${symbol.lowercase(Locale.ROOT)}() -> dict:
     fun buildRequestedDocumentFiles(userText: String, isArabic: Boolean): List<GeneratedFileAttachment> {
         val lower = userText.lowercase(Locale.ROOT)
         val wantSheet = lower.contains("sheet") || lower.contains("csv") || lower.contains("excel") || lower.contains("جدول") || lower.contains("شيت")
-        val wantNotion = lower.contains("notion") || lower.contains("نوشن")
         val wantDoc = lower.contains("doc") || lower.contains("report") || lower.contains("ملف") || lower.contains("مستند") || lower.contains("تقرير")
         val wantZip = lower.contains("zip") || lower.contains("مضغوط")
 
@@ -802,25 +801,11 @@ def run_${symbol.lowercase(Locale.ROOT)}() -> dict:
                 )
             )
         }
-        if (wantNotion) {
-            val md = "# Notion Page Draft\n\n**Prompt:** $userText\n\n## Highlights\n- [x] Structured summary\n- [ ] Assign owner\n- [ ] Sync with workspace\n"
-            list.add(
-                GeneratedFileAttachment(
-                    id = UUID.randomUUID().toString(),
-                    fileName = "dune_notion_page.md",
-                    extension = "md",
-                    mimeType = "text/markdown",
-                    sizeLabel = "0.9 KB",
-                    badgeLabel = "NOTION",
-                    content = md
-                )
-            )
-        }
         if (wantDoc || (list.isEmpty() && wantZip)) {
             val doc = if (isArabic) {
-                "# مستند مُعدّ عبر Dune\n\nالطلب: $userText\n\n## الملخص التنفيذي\n- نقاط رئيسية منظمة وجاهزة للطباعة أو التحرير.\n- يمكن فتح هذا الملف في Google Docs أو Word أو Notion.\n"
+                "# مستند مُعدّ عبر Dune\n\nالطلب: $userText\n\n## الملخص التنفيذي\n- نقاط رئيسية منظمة وجاهزة للطباعة أو التحرير.\n- يمكن فتح هذا الملف في Google Docs أو Word.\n"
             } else {
-                "# Dune Brief Document\n\nPrompt: $userText\n\n## Executive Summary\n- Structured key takeaways ready for editing or sharing.\n- Open directly in Google Docs, Word, or Notion.\n"
+                "# Dune Brief Document\n\nPrompt: $userText\n\n## Executive Summary\n- Structured key takeaways ready for editing or sharing.\n- Open directly in Google Docs or Word.\n"
             }
             list.add(
                 GeneratedFileAttachment(

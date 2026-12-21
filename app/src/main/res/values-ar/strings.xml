@@ -154,7 +154,6 @@
 
     <!-- Scientific Paper / Specimen Search -->
     <string name="cd_share_paper">مشاركة</string>
-    <string name="cd_expand_paper">فتح بملء الشاشة</string>
 
     <!-- Story / Book / Editable Paper Reader -->
     <string name="paper_words_count">%1$d كلمة</string>
@@ -174,17 +173,12 @@
 
     <!-- Composer More Menu & Connectors -->
     <string name="cd_composer_more">مزيد من الخيارات</string>
-    <string name="composer_add_photos_files">إضافة صور وملفات</string>
     <string name="composer_agent_mode">وضع الوكيل</string>
-    <string name="composer_use_connectors">استخدام الروابط</string>
+    <string name="composer_use_connectors">الروابط</string>
     <string name="composer_create_image">إنشاء صورة</string>
     <string name="composer_photos_videos">صور وفيديو</string>
     <string name="composer_files">ملفات</string>
     <string name="composer_ai_task">مهمة AI</string>
-    <string name="composer_more">المزيد</string>
-    <string name="composer_paper_writer">قصة وورقة</string>
-    <string name="composer_voice_mode">الوضع الصوتي</string>
-    <string name="composer_app_settings">إعدادات التطبيق</string>
     <string name="placeholder_agent_mode">أعطِ الوكيل مهمة…</string>
     <string name="placeholder_image_mode">صِف الصورة التي تريدها…</string>
 
@@ -206,26 +200,24 @@
     <string name="connector_colab_mcp_name">Google Colab MCP</string>
     <string name="connector_colab_mcp_desc">تشغيل Python والذكاء الاصطناعي سحابياً</string>
     <string name="connector_github_name">GitHub</string>
-    <string name="connector_github_desc">المستودعات والمشاريع</string>
-    <string name="connector_notion_name">Notion</string>
-    <string name="connector_notion_desc">الملاحظات والموسوعة</string>
+    <string name="connector_github_desc">المستودعات ورفع الكود</string>
+    <string name="connector_gmail_name">Gmail</string>
+    <string name="connector_gmail_desc">قراءة الرسائل وإنشاء المسودات</string>
+    <string name="connector_docs_name">مستندات Google</string>
+    <string name="connector_docs_desc">إنشاء المستندات وإدارتها</string>
+    <string name="connector_website_mcp_name">موقعك عبر MCP</string>
+    <string name="connector_website_mcp_desc">بناء وإدارة المواقع عبر MCP</string>
+    <string name="connectors_manage_cta">إدارة</string>
     <string name="workspace_oauth_connected">Google Drive وColab متصلان</string>
     <string name="workspace_oauth_connect">ربط حساب Google</string>
 
     <!-- Login & Sign Up Screen -->
-    <string name="login_brand_title">DUNE</string>
-    <string name="login_tagline">استكشف الرمال</string>
-    <string name="login_welcome">مرحباً بك</string>
-    <string name="login_subtitle">سجّل الدخول للمتابعة</string>
     <string name="login_signup_welcome">إنشاء حساب</string>
-    <string name="login_signup_subtitle">انضم إلى Dune للبدء</string>
     <string name="login_name_hint">الاسم الكامل</string>
     <string name="login_email_hint">البريد الإلكتروني</string>
-    <string name="login_or_divider">أو</string>
     <string name="login_continue_google">المتابعة عبر Google</string>
     <string name="login_continue_email">تسجيل الدخول بالبريد الإلكتروني</string>
     <string name="login_signup_email">إنشاء حساب بالبريد الإلكتروني</string>
-    <string name="login_legal_prefix">بتسجيل الدخول فإنك توافق على</string>
     <string name="login_terms">شروط الخدمة</string>
     <string name="login_privacy">سياسة الخصوصية</string>
     <string name="login_no_account">ليس لديك حساب؟</string>
@@ -248,8 +240,30 @@
     <string name="login_error_too_many_requests">محاولات كثيرة. حاول مجدداً لاحقاً.</string>
     <string name="login_error_network">لا يوجد اتصال. تحقق من الإنترنت وحاول مجدداً.</string>
     <string name="login_error_unknown">حدث خطأ ما. حاول مرة أخرى.</string>
-    <string name="cd_login_background">كثبان صحراوية وجبال صخرية مع رحّالة وجمل</string>
     <string name="cd_google_logo">شعار Google</string>
     <string name="login_terms_body">باستخدام تطبيق Dune، فإنك توافق على استخدامه بمسؤولية في المهام الشخصية والمهنية المشروعة. تبقى المحادثات والمسودات المحلية على جهازك ما لم تقم بتصديرها أو مشاركتها بنفسك.</string>
     <string name="login_privacy_body">يحفظ Dune تفضيلاتك ومسوداتك المحلية على جهازك عبر Android DataStore، ويستخدم Firebase Authentication وCloud Firestore وFirebase AI Logic وApp Check عند تسجيل الدخول عبر Google أو استخدام ميزات الذكاء الاصطناعي السحابية. يمكنك حذف حسابك وبياناتك المحلية في أي وقت من صفحة الحساب.</string>
+    <string name="login_hero_headline">فكّر وابنِ وأنجز\nمع Dune</string>
+    <string name="login_hero_tap_legal">بالمتابعة فإنك توافق على</string>
+    <string name="login_step_signup">حساب جديد</string>
+    <string name="login_step_signin">دخول</string>
+    <string name="login_choose_name_title">ما الاسم الذي تفضّله؟</string>
+    <string name="login_choose_name_subtitle">خصّص مساحتك في Dune في ثانية واحدة.</string>
+    <string name="login_choose_name_preview">مرحباً، %1$s</string>
+    <string name="login_choose_name_continue">متابعة</string>
+    <string name="login_choose_name_error">أدخل حرفين على الأقل للاسم.</string>
+    <string name="login_email_step_greeting">تشرفنا، %1$s</string>
+    <string name="login_email_step_subtitle">أكمل بريدك الإلكتروني وكلمة المرور.</string>
+    <string name="login_signin_step_title">مرحباً بعودتك</string>
+    <string name="login_signin_step_subtitle">سجّل الدخول للمتابعة من حيث توقفت.</string>
+    <string name="login_edit_name">تعديل الاسم</string>
+    <string name="login_back_cd">رجوع</string>
+    <string name="login_card_code_title">ابنِ بأي لغة</string>
+    <string name="login_card_code_sub">React • Python • C++ • Rust</string>
+    <string name="login_card_tasks_title">مهام AI و MCP</string>
+    <string name="login_card_tasks_sub">Gmail • Docs • Sheets • Web</string>
+    <string name="login_card_connectors_title">اتصالات مباشرة</string>
+    <string name="login_card_connectors_sub">GitHub • Firebase • Maps</string>
+    <string name="login_card_think_title">تفكير عميق</string>
+    <string name="login_card_think_sub">خطوات واضحة • عربي وإنجليزي</string>
 </resources>

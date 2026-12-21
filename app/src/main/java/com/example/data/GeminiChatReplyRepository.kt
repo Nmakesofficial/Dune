@@ -14,8 +14,8 @@ import com.example.model.ThinkingNotes
 import com.example.ui.theme.containsArabicScript
 import com.example.ui.theme.detectLanguagesInText
 import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -250,42 +250,61 @@ class GeminiChatReplyRepository(
             }
 
             ReplyMode.DEV_AGENT -> {
-                val existingContext = if (previousDevProject != null && !isNewProjectRequest(userText)) {
+                val requestedStack = detectRequestedStack(userText)
+                val switchStack = previousDevProject != null &&
+                    requestedStack != null &&
+                    !previousDevProject.stackLabel.contains(requestedStack.first, ignoreCase = true)
+                val startFresh = previousDevProject == null || switchStack || isNewProjectRequest(userText)
+                val existingContext = if (!startFresh && previousDevProject != null) {
                     buildString {
                         appendLine("Existing project: ${previousDevProject.projectName} (${previousDevProject.stackLabel})")
-                        previousDevProject.files.take(4).forEach { f ->
-                            appendLine("--- ${f.path} ---")
+                        previousDevProject.files.take(6).forEach { f ->
+                            appendLine("--- ${f.path} (${f.language}) ---")
                             appendLine(f.content.take(2500))
                         }
-                        appendLine("\nApply the user's change request cleanly and return complete updated files.")
+                        appendLine("\nApply the user's change request cleanly and return complete updated files in the SAME stack (${previousDevProject.stackLabel}).")
                     }
                 } else ""
-                val colabOrPythonHint = if (
-                    activeConnectors.any { it.contains("Colab", ignoreCase = true) || it.contains("Drive", ignoreCase = true) } ||
-                    userText.contains("python", ignoreCase = true) ||
-                    userText.contains("colab", ignoreCase = true) ||
-                    userText.contains("notebook", ignoreCase = true) ||
-                    userText.contains("pandas", ignoreCase = true) ||
-                    userText.contains("pytorch", ignoreCase = true) ||
-                    userText.contains("tensorflow", ignoreCase = true)
+                val websiteMcpHint = if (
+                    activeConnectors.any { it.contains("Website MCP", ignoreCase = true) } ||
+                    (userText.contains("mcp", ignoreCase = true) && (userText.contains("website", ignoreCase = true) || userText.contains("site", ignoreCase = true) || userText.contains("موقع", ignoreCase = true)))
                 ) {
-                    " Prefer Python (main.py + optional requirements.txt) structured cleanly so it runs directly on Google Colab MCP and converts cleanly into a Google Drive .ipynb notebook. Do NOT reference local Android-device Node.js execution."
+                    " WEBSITE + MCP REQUIREMENT: Include a built-in Streamable HTTP MCP endpoint (`/mcp`) in a Cloudflare Worker (`src/worker.js` + `wrangler.toml`) alongside the static site (`public/index.html`, `public/styles.css`, `public/app.js`). Protect `/mcp` with constant-time SHA-256 Bearer token verification (`env.MCP_AUTH_TOKEN`), expose tools to read and update site content (`get_site_content`, `update_hero`, `upsert_section`, `delete_section`, `create_page`, `list_pages`), escape HTML and render user content safely via `textContent` (never `innerHTML`), and include clear deploy steps in `README.md` so the user can connect it inside Dune's AI Task Hub."
                 } else {
-                    " Structure files cleanly so the project can sync directly to the user's Google Drive workspace without relying on an on-device Node.js runtime."
+                    ""
+                }
+                val stackRule = when {
+                    websiteMcpHint.isNotEmpty() -> websiteMcpHint
+                    requestedStack != null -> " STRICT STACK FIDELITY: The user explicitly requested **${requestedStack.first}**. ${requestedStack.second} Do NOT substitute plain standalone HTML/CSS/JS when a different framework or language was requested. Put the main source entry file FIRST in the `files` array."
+                    activeConnectors.any { it.contains("Colab", ignoreCase = true) } -> " Prefer Python (main.py + optional requirements.txt) structured cleanly so it runs directly on Google Colab MCP and converts cleanly into a Google Drive .ipynb notebook."
+                    else -> " Match the exact programming language and framework implied by the user's request (React, Python, C++, Rust, Go, Kotlin, Swift, HTML/CSS/JS, etc.) with idiomatic project files, and put the primary entry source file FIRST in `files`."
                 }
                 val prompt = buildMultimodalPrompt(
-                    instruction = "$existingContext\nUser coding request: $userText\nWrite clean, idiomatic, runnable code files.$colabOrPythonHint Summarize in ${if (isArabic) "Arabic" else "English"}.",
+                    instruction = "$existingContext\nUser coding request: $userText\nWrite complete, clean, idiomatic, runnable project files.$stackRule Summarize clearly in ${if (isArabic) "Arabic" else "English"}.",
                     bitmaps = bitmaps,
                     fileSnippets = fileSnippets,
                     videos = videos
                 )
                 val json = ai.generateStructuredJson(
-                    systemPrompt = "$systemBase ROLE: senior software engineer producing clean multi-file code artifacts.",
+                    systemPrompt = "$systemBase ROLE: senior polyglot software engineer. You ALWAYS build in the exact language and framework requested by the user (React/TSX, Next.js, Vue, Python, C++, C, Rust, Go, Kotlin, Java, Swift, Flutter, C#, SQL, etc.) and NEVER silently fall back to plain HTML. Always order `files` with the main source entry file first.",
                     promptContent = prompt,
                     schema = GeminiSchemas.devAgentSchema,
-                    maxTokens = 8192
+                    maxTokens = 8192,
+                    thinkingLevel = ThinkingLevel.MEDIUM,
+                    primaryTimeoutMs = 65_000L
                 )
                 val (project, files) = GeminiSchemas.parseDevAgentProject(json, userText, isArabic)
+                val realSteps = buildList {
+                    if (isArabic) {
+                        add("تحديد التقنية المطلوبة: ${project.stackLabel}")
+                        project.files.take(6).forEach { f -> add("إنشاء الملف ${f.path} (${f.language})") }
+                        add("تجهيز أمر التشغيل: ${project.cliCommand}")
+                    } else {
+                        add("Locked stack to ${project.stackLabel}")
+                        project.files.take(6).forEach { f -> add("Created ${f.path} (${f.language})") }
+                        add("Configured run command: ${project.cliCommand}")
+                    }
+                }
                 ReplyResult(
                     title = project.projectName,
                     text = project.summary,
@@ -293,9 +312,18 @@ class GeminiChatReplyRepository(
                     isArabic = isArabic,
                     detectedLanguages = detectLanguagesInText(project.summary).ifEmpty { detectedLangs },
                     replyMode = ReplyMode.DEV_AGENT,
-                    thinkingNotes = buildThinkingSummary(startedAt, true, isArabic, "وكيل البرمجة (${project.stackLabel})", "Dev Agent (${project.stackLabel})", GeminiAiService.MODEL_PRIMARY_TEXT),
+                    thinkingNotes = buildThinkingSummary(
+                        startedAtMs = startedAt,
+                        enabled = true,
+                        isArabic = isArabic,
+                        labelAr = "بناء مشروع ${project.stackLabel}",
+                        labelEn = "Built ${project.stackLabel}",
+                        modelUsed = GeminiAiService.MODEL_PRIMARY_TEXT,
+                        customSteps = realSteps
+                    ),
                     devProject = project,
-                    generatedFiles = files
+                    generatedFiles = files,
+                    completedEditSteps = project.files.map { "Creating ${it.path}" }
                 )
             }
 
@@ -432,6 +460,19 @@ class GeminiChatReplyRepository(
                 val replyText = if (webHits.isEmpty()) rawReply else rawReply + TinyFishSearchService.toSourcesMarkdown(webHits, isArabic)
                 val replyArabic = containsArabicScript(replyText) || isArabic
                 val derivedTitle = deriveReplyTitle(replyText, userText, replyArabic)
+                val chatSteps = buildList {
+                    if (isArabic) {
+                        add(if (isThinkingEnabled) "تفعيل وضع التفكير العميق" else "معالجة الطلب مباشرة")
+                        if (webHits.isNotEmpty()) add("توثيق الإجابة من ${webHits.size} نتائج ويب")
+                        if (activeConnectors.isNotEmpty()) add("مراعاة الروابط النشطة: ${activeConnectors.joinToString("، ")}")
+                        if (bitmaps.isNotEmpty() || videos.isNotEmpty() || fileSnippets.isNotBlank()) add("تحليل المرفقات والملفات المرسلة")
+                    } else {
+                        add(if (isThinkingEnabled) "Applied deeper reasoning pass" else "Processed request directly")
+                        if (webHits.isNotEmpty()) add("Grounded with ${webHits.size} live web result(s)")
+                        if (activeConnectors.isNotEmpty()) add("Aware of active connectors: ${activeConnectors.joinToString(", ")}")
+                        if (bitmaps.isNotEmpty() || videos.isNotEmpty() || fileSnippets.isNotBlank()) add("Analyzed attached media/files")
+                    }
+                }
                 ReplyResult(
                     title = derivedTitle,
                     text = replyText,
@@ -439,7 +480,15 @@ class GeminiChatReplyRepository(
                     isArabic = replyArabic,
                     detectedLanguages = detectLanguagesInText(replyText).ifEmpty { detectedLangs },
                     replyMode = ReplyMode.CHAT,
-                    thinkingNotes = buildThinkingSummary(startedAt, isThinkingEnabled, replyArabic, "تفكير متقدم", "Deep reasoning", modelUsed)
+                    thinkingNotes = buildThinkingSummary(
+                        startedAtMs = startedAt,
+                        enabled = isThinkingEnabled || webHits.isNotEmpty(),
+                        isArabic = replyArabic,
+                        labelAr = "تفكير متقدم",
+                        labelEn = "Deep reasoning",
+                        modelUsed = modelUsed,
+                        customSteps = chatSteps
+                    )
                 )
             }
         }
@@ -511,7 +560,12 @@ class GeminiChatReplyRepository(
             append(
                 "Active workspace connectors noted by user: ${activeConnectors.joinToString(", ")}. " +
                     "When Google Drive or Google Colab MCP is active, favor cloud Google Drive workspace sync (Dune Workspace) and Python/notebook workflows executed via Google Colab MCP rather than any local phone Node.js server. " +
-                    "Never fabricate private Drive files or Colab execution outputs. "
+                    "When GitHub is active, mention that generated projects can be pushed to a connected GitHub repository directly from the Code Viewer or Connectors Hub. " +
+                    "When Firebase is active, help design Firestore collections/rules/documents that fit the user's connected Firebase project. " +
+                    "When Google Maps is active, help plan routes, places, and itineraries cleanly. " +
+                    "When Gmail, Google Docs, or Google Sheets are active, help the user plan emails, document content, or spreadsheet structures clearly so they can execute them in Dune's AI Task Hub (bread icon). " +
+                    "When Website MCP is active, help the user inspect, edit, or design tools for their connected `/mcp` website endpoint. " +
+                    "Never fabricate private emails, Google Docs, Google Sheets, Drive files, GitHub repos, Firebase documents, Colab outputs, or live Website MCP tool results that were not provided in the prompt. "
             )
         }
         val parentalNote = buildParentalInstruction(parental)
@@ -532,27 +586,62 @@ class GeminiChatReplyRepository(
         isArabic: Boolean,
         labelAr: String,
         labelEn: String,
-        modelUsed: String
+        modelUsed: String,
+        customSteps: List<String> = emptyList()
     ): ThinkingNotes? {
         if (!enabled) return null
         val elapsedSec = ((System.currentTimeMillis() - startedAtMs).coerceAtLeast(300L) / 1000f)
+        val steps = customSteps.ifEmpty {
+            if (isArabic) {
+                listOf("تحليل سياق الطلب واللغة", "اختيار العرض المناسب ($labelAr)")
+            } else {
+                listOf("Analyzed prompt intent and language", "Selected matching view ($labelEn)")
+            }
+        }
         return ThinkingNotes(
             summaryLine = if (isArabic) "$labelAr · ${SymphonyPrompt.NAME}" else "$labelEn · ${SymphonyPrompt.NAME}",
             durationSeconds = elapsedSec,
-            steps = if (isArabic) {
-                listOf(
-                    "تحليل سياق السؤال واللغة والمرفقات",
-                    "اختيار وضع العرض المناسب ($labelAr)",
-                    "توليد الإجابة عبر ${SymphonyPrompt.NAME}"
-                )
-            } else {
-                listOf(
-                    "Analyzed prompt intent, language, and attachments",
-                    "Selected matching display layout ($labelEn)",
-                    "Synthesized response via ${SymphonyPrompt.NAME}"
-                )
-            }
+            steps = steps
         )
+    }
+
+    private fun detectRequestedStack(raw: String): Pair<String, String>? {
+        val lower = raw.lowercase(Locale.ROOT)
+        return when {
+            Regex("\\bnext\\.?js\\b|\\bnextjs\\b").containsMatchIn(lower) ->
+                "Next.js + React + TypeScript" to "Generate App Router React files (`app/page.tsx`, `app/layout.tsx`, `package.json`, `app/globals.css`)."
+            Regex("\\breact\\b").containsMatchIn(lower) ->
+                "React + Vite" to "Generate real React component files (`src/App.tsx` or `src/App.jsx`, `src/main.tsx`/`src/main.jsx`, `src/index.css`, `package.json`, `vite.config.ts`/`vite.config.js`, and minimal `index.html` last)."
+            Regex("\\bvue\\b").containsMatchIn(lower) ->
+                "Vue 3 + Vite" to "Generate real Vue SFC files (`src/App.vue`, `src/main.ts`, `package.json`, `vite.config.ts`)."
+            Regex("\\bsvelte\\b").containsMatchIn(lower) ->
+                "Svelte + Vite" to "Generate real Svelte files (`src/App.svelte`, `src/main.js`, `package.json`)."
+            Regex("\\bc\\+\\+\\b|\\bcpp\\b").containsMatchIn(lower) ->
+                "C++20" to "Generate real C++ files (`src/main.cpp` or `main.cpp`, optional headers `.hpp`, and `CMakeLists.txt`). Do NOT generate HTML or JS."
+            Regex("\\brust\\b|\\bcargo\\b").containsMatchIn(lower) ->
+                "Rust" to "Generate real Rust files (`src/main.rs`, optional modules, and `Cargo.toml`). Do NOT generate HTML or JS."
+            Regex("\\bgolang\\b|\\bgo\\s+(app|api|cli|server|program|script|service|bot)\\b").containsMatchIn(lower) ->
+                "Go" to "Generate real Go files (`main.go`, `go.mod`, optional packages). Do NOT generate HTML or JS."
+            Regex("\\bpython\\b|\\bfastapi\\b|\\bdjango\\b|\\bflask\\b|\\bpandas\\b|\\bpytorch\\b|\\btensorflow\\b|\\bcolab\\b|\\bnotebook\\b").containsMatchIn(lower) ->
+                "Python" to "Generate real Python files (`main.py` or `app.py`, optional modules, and `requirements.txt`). Do NOT generate HTML unless the user specifically asks for templates."
+            Regex("\\bflutter\\b|\\bdart\\b").containsMatchIn(lower) ->
+                "Flutter / Dart" to "Generate real Dart/Flutter files (`lib/main.dart`, optional widgets, and `pubspec.yaml`)."
+            Regex("\\bswiftui\\b|\\bswift\\b").containsMatchIn(lower) ->
+                "Swift / SwiftUI" to "Generate real Swift files (`App.swift`, `ContentView.swift`, optional `Package.swift`)."
+            Regex("\\bkotlin\\b|\\bjetpack compose\\b|\\bandroid\\b").containsMatchIn(lower) ->
+                "Kotlin" to "Generate real Kotlin files (`Main.kt` or `MainActivity.kt`, optional models/screens)."
+            Regex("\\bjava\\b|\\bspring\\b").containsMatchIn(lower) ->
+                "Java" to "Generate real Java files (`Main.java` / Spring controllers and `pom.xml` or `build.gradle`)."
+            Regex("\\bc#\\b|\\bcsharp\\b|\\.net\\b").containsMatchIn(lower) ->
+                "C# / .NET" to "Generate real C# files (`Program.cs`, optional classes, and `.csproj`)."
+            Regex("\\btypescript\\b").containsMatchIn(lower) ->
+                "TypeScript" to "Generate real TypeScript files (`src/index.ts`, `tsconfig.json`, `package.json`)."
+            Regex("\\bnode\\.?js\\b|\\bexpress\\b").containsMatchIn(lower) ->
+                "Node.js + Express" to "Generate real backend files (`src/index.js`, `package.json`)."
+            Regex("\\bsql\\b|\\bpostgres\\b|\\bmysql\\b|\\bsqlite\\b").containsMatchIn(lower) ->
+                "SQL" to "Generate real SQL schema/query files (`schema.sql`, `queries.sql`)."
+            else -> null
+        }
     }
 
     private fun deriveReplyTitle(replyText: String, userText: String, isArabic: Boolean): String {
@@ -573,8 +662,12 @@ class GeminiChatReplyRepository(
 
     private fun isNewProjectRequest(raw: String): Boolean {
         val lower = raw.lowercase(Locale.ROOT)
-        return listOf("new project", "from scratch", "build a ", "build an ", "create a ", "create an ", "مشروع جديد", "من الصفر", "أنشئ تطبيق", "انشئ تطبيق")
-            .any { it in lower }
+        return listOf(
+            "new project", "from scratch", "start over", "build a ", "build an ", "build me ",
+            "create a ", "create an ", "make me ", "make a ", "write a ", "generate a ", "scaffold ",
+            "مشروع جديد", "من الصفر", "أنشئ تطبيق", "انشئ تطبيق", "ابني تطبيق", "ابن تطبيق",
+            "ابني موقع", "ابن موقع", "اصنع لي", "اعمل لي"
+        ).any { it in lower }
     }
 
     private fun checkParentalBlock(raw: String, parental: ParentalControlsConfig): String? {

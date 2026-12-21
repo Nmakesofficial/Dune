@@ -130,6 +130,7 @@ fun DuneInputBar(
     onPickPhotosAndVideos: () -> Unit,
     onPickFiles: () -> Unit,
     onOpenAiTask: () -> Unit,
+    onManageConnectors: () -> Unit = {},
     onToggleThinking: () -> Unit,
     onSendClick: () -> Unit,
     onStopGenerating: () -> Unit = {},
@@ -617,7 +618,8 @@ fun DuneInputBar(
                                         onToggleCreateImage = onToggleCreateImage,
                                         onToggleConnector = onToggleConnector,
                                         onToggleAllConnectors = onToggleAllConnectors,
-                                        onOpenAiTask = onOpenAiTask
+                                        onOpenAiTask = onOpenAiTask,
+                                        onManageConnectors = onManageConnectors
                                     )
                                 }
                             }

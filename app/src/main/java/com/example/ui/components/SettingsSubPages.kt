@@ -1168,47 +1168,6 @@ private fun voicePresetLabel(preset: VoicePreset, isArabic: Boolean): String = w
     VoicePreset.DEEP -> if (isArabic) "عميق" else "Deep"
 }
 
-@Composable
-private fun VoiceChipPill(
-    label: String,
-    selected: Boolean,
-    uiFont: FontFamily,
-    onClick: () -> Unit
-) {
-    val colors = DuneTheme.colors
-    val cardBg = if (colors.isDark) colors.surface else colors.surfaceLow
-    val cardBorder = colors.inputBorder.copy(alpha = if (colors.isDark) 0.28f else 0.42f)
-    Row(
-        modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .clip(CircleShape)
-            .background(if (selected) colors.sendEnabledBg else cardBg)
-            .border(0.7.dp, if (selected) colors.sendEnabledBg else cardBorder, CircleShape)
-            .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Icon(
-            imageVector = Icons.Outlined.RecordVoiceOver,
-            contentDescription = null,
-            tint = if (selected) colors.sendEnabledInk else colors.muted,
-            modifier = Modifier.size(14.dp)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontFamily = uiFont,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                letterSpacing = 0.sp
-            ),
-            color = if (selected) colors.sendEnabledInk else colors.bodyInk,
-            maxLines = 1,
-            softWrap = false
-        )
-    }
-}
-
 // ============================================================================
 // 3) FONTS — Editorial Type Foundry specimen cards ("Aa" & "أب")
 // ============================================================================

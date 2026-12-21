@@ -192,13 +192,15 @@ enum class ArtifactCategory {
 }
 
 enum class WorkspaceConnector(val id: String) {
-    FIREBASE("firebase"),
+    GMAIL("gmail"),
+    DOCS("docs"),
     SHEETS("sheets"),
-    MAPS("maps"),
+    WEBSITE_MCP("website_mcp"),
     DRIVE("drive"),
     COLAB_MCP("colab_mcp"),
-    GITHUB("github"),
-    NOTION("notion")
+    FIREBASE("firebase"),
+    MAPS("maps"),
+    GITHUB("github")
 }
 
 enum class MarketRegion(val defaultSymbol: String, val exchangeLabel: String) {
@@ -607,7 +609,9 @@ data class ChatUiState(
     val isSettingsSheetOpen: Boolean = false,
     val isAccountSheetOpen: Boolean = false,
     val isArtifactsSheetOpen: Boolean = false,
+    val isAiTaskSheetOpen: Boolean = false,
     val isConnectorsPopoverOpen: Boolean = false,
+    val isConnectorsHubOpen: Boolean = false,
     val transferSessionId: String? = null,
     val openPaperMessageId: String? = null,
     val openDevMessageId: String? = null,
@@ -624,7 +628,9 @@ data class ChatUiState(
     val isRunningColabMessageId: String? = null,
     val colabAccelerator: String = "CPU",
     val pendingConsentId: String? = null,
-    val pendingConsentIntentSender: android.content.IntentSender? = null
+    val pendingConsentIntentSender: android.content.IntentSender? = null,
+    val aiTaskState: AiTaskUiState = AiTaskUiState(),
+    val connectorsState: ExternalConnectorsUiState = ExternalConnectorsUiState()
 ) {
     val activeSession: ChatSession?
         get() = if (isGhostMode) null else sessions.firstOrNull { it.id == activeSessionId }

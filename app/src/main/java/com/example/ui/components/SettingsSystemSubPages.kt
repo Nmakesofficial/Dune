@@ -833,34 +833,6 @@ private fun QuotaBentoCard(
     }
 }
 
-@Composable
-private fun PlanBullet(text: String, ink: Color, accent: Color, isCurrent: Boolean) {
-    val fonts = DuneTheme.fonts
-    val colors = DuneTheme.colors
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.Check,
-            contentDescription = null,
-            tint = if (isCurrent) accent.copy(alpha = 0.9f) else ink,
-            modifier = Modifier.size(13.dp)
-        )
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = fonts.mono,
-                fontSize = 11.sp,
-                textDirection = TextDirection.Ltr
-            ),
-            color = ink,
-            maxLines = 1,
-            softWrap = false
-        )
-    }
-}
-
 // ============================================================================
 // 6) PERMISSIONS — Individual rounded status cards + privacy shield banner
 // ============================================================================

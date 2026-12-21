@@ -760,13 +760,13 @@ fun OpenIdeInlineLine(
                 )
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Text(
-                        text = "· ${project.projectName} · ${project.files.size} ${if (project.files.size == 1) "file" else "files"}",
+                        text = "· ${project.stackLabel} · ${project.files.size} ${if (project.files.size == 1) "file" else "files"}",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = fonts.mono,
                             fontSize = 11.5.sp,
                             textDirection = TextDirection.Ltr
                         ),
-                        color = colors.muted.copy(alpha = 0.72f),
+                        color = colors.muted.copy(alpha = 0.78f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

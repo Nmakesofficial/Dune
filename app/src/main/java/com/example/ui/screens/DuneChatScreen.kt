@@ -137,6 +137,8 @@ import com.example.ui.components.DevAgentFullScreenIde
 import com.example.ui.components.GeneratedImageArtworkCanvas
 import com.example.ui.components.GhostIcon
 import com.example.ui.components.InConversationConnectorsPopup
+import com.example.ui.components.AiTaskSheet
+import com.example.ui.components.ConnectorsHubSheet
 import com.example.ui.components.DuneCamelSvgHero
 import com.example.ui.components.DuneDrawerContent
 import com.example.ui.components.DuneInputBar
@@ -1248,6 +1250,10 @@ fun DuneChatScreen(
                         onToggleConnector = viewModel::toggleConnector,
                         onToggleAllConnectors = viewModel::toggleAllConnectors,
                         onConnectGoogleWorkspace = viewModel::connectGoogleWorkspace,
+                        onManageConnectors = {
+                            focusManager.clearFocus()
+                            viewModel.openConnectorsHub(null)
+                        },
                         onDismissConnectorsPopover = viewModel::dismissConnectorsPopover,
                         onMenuClick = {
                             focusManager.clearFocus()
@@ -1334,9 +1340,11 @@ fun DuneChatScreen(
                         },
                         onOpenAiTask = {
                             focusManager.clearFocus()
-                            viewModel.showStatusBanner(
-                                if (isArabicUi) "مهام الذكاء الاصطناعي قادمة قريباً" else "AI tasks are coming soon"
-                            )
+                            viewModel.openAiTaskSheet()
+                        },
+                        onManageConnectors = {
+                            focusManager.clearFocus()
+                            viewModel.openConnectorsHub(null)
                         },
                         onToggleThinking = viewModel::toggleThinking,
                         onSendClick = {
@@ -1449,6 +1457,9 @@ fun DuneChatScreen(
                     colabAccelerator = uiState.colabAccelerator,
                     onToggleColabAccelerator = viewModel::toggleColabAccelerator,
                     onSyncToDrive = { viewModel.syncDevProjectToDrive(openDevMsg.id) },
+                    isGitHubConnected = uiState.connectorsState.isGitHubConnected,
+                    isPushingGitHub = uiState.connectorsState.isBusy,
+                    onPushToGitHub = { viewModel.pushDevProjectToGitHub(openDevMsg.id) },
                     onRunColabMcp = { file -> viewModel.runDevFileOnColabMcp(openDevMsg.id, file.path) },
                     onOpenExternalUrl = ::openExternalUrl,
                     onSelectFile = { path -> viewModel.selectDevFile(openDevMsg.id, path) },
@@ -1670,6 +1681,98 @@ fun DuneChatScreen(
                     speechAssistant.stopSpeaking()
                     viewModel.closeVoiceMode()
                 }
+            )
+        }
+
+        // Full-screen AI Task Action Hub (Gmail, Google Docs, Google Sheets, Website MCP)
+        AnimatedVisibility(
+            visible = uiState.isAiTaskSheetOpen,
+            enter = slideInHorizontally(
+                initialOffsetX = { it * slideDir },
+                animationSpec = tween(250)
+            ) + fadeIn(tween(180)),
+            exit = slideOutHorizontally(
+                targetOffsetX = { it * slideDir },
+                animationSpec = tween(210)
+            ) + fadeOut(tween(160)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            AiTaskSheet(
+                state = uiState.aiTaskState,
+                isArabic = isArabicUi,
+                onClose = viewModel::dismissAiTaskSheet,
+                onSelectTab = viewModel::selectAiTaskTab,
+                onConnectGoogleTasks = viewModel::connectGoogleTasks,
+                onRefreshEmails = viewModel::refreshRecentEmails,
+                onCreateDraftEmail = viewModel::createDraftEmail,
+                onRefreshDocs = viewModel::refreshRecentDocs,
+                onCreateDoc = viewModel::createGoogleDoc,
+                onRefreshSheets = viewModel::refreshRecentSheets,
+                onCreateSheet = viewModel::createGoogleSheet,
+                onAppendSheetRow = viewModel::appendSheetRow,
+                onBuildWebsiteMcp = viewModel::buildWebsiteMcpStarter,
+                onAskAiBuildWebsite = viewModel::askAiToBuildWebsiteMcp,
+                onConnectWebsiteMcp = viewModel::connectWebsiteMcp,
+                onSelectWebsite = viewModel::selectWebsiteMcp,
+                onRefreshWebsiteTools = viewModel::refreshWebsiteMcpTools,
+                onRemoveWebsite = viewModel::removeWebsiteMcp,
+                onRunWebsiteTool = viewModel::runWebsiteMcpTool,
+                onManageWebsiteInChat = viewModel::manageWebsiteInChat,
+                onSendTaskPromptToChat = viewModel::sendTaskPromptToChat,
+                onOpenExternalUrl = ::openExternalUrl,
+                onClearMessages = viewModel::clearAiTaskMessages
+            )
+        }
+
+        // Full-screen External Connectors Hub (GitHub, Firebase Firestore, Live Maps, Google Workspace)
+        AnimatedVisibility(
+            visible = uiState.isConnectorsHubOpen,
+            enter = slideInHorizontally(
+                initialOffsetX = { it * slideDir },
+                animationSpec = tween(250)
+            ) + fadeIn(tween(180)),
+            exit = slideOutHorizontally(
+                targetOffsetX = { it * slideDir },
+                animationSpec = tween(210)
+            ) + fadeOut(tween(160)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            ConnectorsHubSheet(
+                state = uiState.connectorsState,
+                isGoogleWorkspaceAuthorized = uiState.isGoogleWorkspaceAuthorized,
+                isArabic = isArabicUi,
+                activeConnectorIds = uiState.activeConnectorIds,
+                onToggleConnector = viewModel::toggleConnector,
+                onClose = viewModel::dismissConnectorsHub,
+                onSelectTab = viewModel::selectConnectorsHubTab,
+                onAddCustomConnector = viewModel::addCustomConnector,
+                onSelectCustomConnector = viewModel::selectCustomConnector,
+                onReconnectCustomConnector = viewModel::reconnectCustomConnector,
+                onRemoveCustomConnector = viewModel::removeCustomConnector,
+                onRunCustomTool = viewModel::runCustomConnectorTool,
+                onAskAiUseCustomConnector = viewModel::askAiWithCustomConnector,
+                onAskAiBuildCustomConnector = viewModel::askAiBuildCustomConnector,
+                onConnectGitHub = viewModel::connectGitHub,
+                onDisconnectGitHub = viewModel::disconnectGitHub,
+                onRefreshGitHubRepos = viewModel::refreshGitHubRepos,
+                onSelectGitHubRepo = viewModel::selectGitHubRepo,
+                onCreateGitHubRepo = viewModel::createGitHubRepo,
+                onConnectFirebase = viewModel::connectFirebase,
+                onDisconnectFirebase = viewModel::disconnectFirebase,
+                onLoadFirebaseDocs = viewModel::loadFirebaseDocuments,
+                onCreateFirebaseDoc = viewModel::createFirebaseDocument,
+                onSetMapsApiKey = viewModel::setMapsApiKey,
+                onClearMapsApiKey = viewModel::clearMapsApiKey,
+                onSearchMaps = viewModel::searchMapsPlaces,
+                onConnectGoogleWorkspace = viewModel::connectGoogleWorkspace,
+                onOpenAiTaskHub = {
+                    viewModel.dismissConnectorsHub()
+                    viewModel.openAiTaskSheet()
+                },
+                onAskAiWithContext = { prompt ->
+                    viewModel.sendConnectorPromptToChat(uiState.connectorsState.activeTab, prompt)
+                },
+                onOpenExternalUrl = ::openExternalUrl
             )
         }
     }
@@ -1929,6 +2032,7 @@ private fun DuneTopBar(
     onToggleConnector: (String) -> Unit,
     onToggleAllConnectors: () -> Unit,
     onConnectGoogleWorkspace: () -> Unit,
+    onManageConnectors: () -> Unit = {},
     onDismissConnectorsPopover: () -> Unit,
     onMenuClick: () -> Unit
 ) {
@@ -2011,6 +2115,7 @@ private fun DuneTopBar(
                         onConnectGoogleWorkspace = onConnectGoogleWorkspace,
                         onToggleConnector = onToggleConnector,
                         onToggleAll = onToggleAllConnectors,
+                        onManageConnectors = onManageConnectors,
                         onDismiss = onDismissConnectorsPopover
                     )
                 }

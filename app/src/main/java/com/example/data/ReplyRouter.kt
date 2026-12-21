@@ -69,11 +69,26 @@ internal object ReplyRouter {
         if (marketTriggers.any { lower.contains(it) }) return ReplyMode.MARKET
 
         val devTriggers = listOf(
-            "build an app", "build app", "create an app", "zip code project", "give me zip", "scaffold",
-            "colab notebook", "jupyter notebook", "in google colab", "on google colab", "colab mcp",
-            "ابن تطبيق", "ابني تطبيق", "أنشئ تطبيق", "انشئ تطبيق", "ملف zip", "دفتر colab", "جوجل كولاب"
+            "build an app", "build app", "build me", "create an app", "create app", "zip code project",
+            "give me zip", "scaffold", "colab notebook", "jupyter notebook", "in google colab",
+            "on google colab", "colab mcp", "full project", "complete project", "source files",
+            "ابن تطبيق", "ابني تطبيق", "أنشئ تطبيق", "انشئ تطبيق", "ابنِ موقع", "ابني موقع",
+            "ابن مشروع", "ابني مشروع", "ملف zip", "دفتر colab", "جوجل كولاب", "برنامج بلغة", "تطبيق بلغة"
         )
         if (devTriggers.any { lower.contains(it) }) return ReplyMode.DEV_AGENT
+
+        val buildVerbRegex = Regex(
+            "\\b(build|create|make|write|generate|develop|code|implement)\\b|ابن|ابني|أنشئ|انشئ|اصنع|صمم|اكتب|برمج|طوّر|طور"
+        )
+        val stackTargetRegex = Regex(
+            "\\b(react|next\\.?js|nextjs|vue|svelte|angular|vite|typescript|javascript|node\\.?js|express|python|fastapi|django|flask|pandas|pytorch|c\\+\\+|cpp|rust|cargo|golang|kotlin|compose|android|java|spring|swift|swiftui|flutter|dart|c#|csharp|dotnet|sql|html|website|web app|cli|api|game|dashboard|calculator|todo|app|program|script|server|bot)\\b|موقع|تطبيق|برنامج|سكريبت|واجهة|خادم|لعبة"
+        )
+        val isQuestionOnly = lower.startsWith("what is ") || lower.startsWith("what are ") ||
+            lower.startsWith("why ") || lower.startsWith("explain ") || lower.startsWith("difference between") ||
+            lower.startsWith("ما هو ") || lower.startsWith("ما هي ") || lower.startsWith("اشرح ")
+        if (!isQuestionOnly && buildVerbRegex.containsMatchIn(lower) && stackTargetRegex.containsMatchIn(lower)) {
+            return ReplyMode.DEV_AGENT
+        }
 
         val imageTriggers = listOf(
             "create image", "create an image", "generate image", "generate an image",

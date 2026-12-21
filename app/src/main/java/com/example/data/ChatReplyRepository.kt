@@ -59,6 +59,7 @@ interface ChatReplyRepository {
         connectedStoreName: String = "",
         connectedStorePlatform: String = "Shopify",
         connectedStoreUrl: String = "",
+        websiteMcp: WebsiteMcpAgentContext? = null,
         history: List<ChatMessage>,
         onStreamDelta: ((String) -> Unit)? = null
     ): ReplyResult
@@ -86,6 +87,7 @@ class LocalPreviewReplyRepository(
         connectedStoreName: String,
         connectedStorePlatform: String,
         connectedStoreUrl: String,
+        websiteMcp: WebsiteMcpAgentContext?,
         history: List<ChatMessage>,
         onStreamDelta: ((String) -> Unit)?
     ): ReplyResult {

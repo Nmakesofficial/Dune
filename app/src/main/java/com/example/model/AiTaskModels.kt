@@ -19,7 +19,15 @@ enum class AiTaskRunStatus {
 data class WebsiteMcpTool(
     val name: String,
     val description: String = "",
+<<<<<<< HEAD
     val parameterNames: List<String> = emptyList()
+=======
+    val parameterNames: List<String> = emptyList(),
+    /** Raw JSON Schema of the tool input, as advertised by `tools/list` (empty when unknown). */
+    val inputSchemaJson: String = "",
+    /** True for tools that delete/remove data: never run automatically by the AI agent. */
+    val isDestructive: Boolean = false
+>>>>>>> 953ed56 (Update project with latest changes)
 )
 
 @Immutable

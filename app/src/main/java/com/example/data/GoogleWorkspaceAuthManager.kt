@@ -40,8 +40,11 @@ object GoogleWorkspaceAuthManager {
     const val SCOPE_COLAB = "https://www.googleapis.com/auth/colaboratory"
     const val SCOPE_GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly"
     const val SCOPE_GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
+<<<<<<< HEAD
     const val SCOPE_DOCS = "https://www.googleapis.com/auth/documents"
     const val SCOPE_SHEETS = "https://www.googleapis.com/auth/spreadsheets"
+=======
+>>>>>>> 953ed56 (Update project with latest changes)
 
     private const val TOKEN_CACHE_TTL_MS = 50L * 60L * 1000L
 
@@ -50,12 +53,21 @@ object GoogleWorkspaceAuthManager {
         Scope(SCOPE_COLAB)
     )
 
+<<<<<<< HEAD
     private val TASK_SCOPES = listOf(
         Scope(SCOPE_DRIVE_FILE),
         Scope(SCOPE_GMAIL_READONLY),
         Scope(SCOPE_GMAIL_COMPOSE),
         Scope(SCOPE_DOCS),
         Scope(SCOPE_SHEETS)
+=======
+    // Docs and Sheets use the narrow drive.file scope (files this app creates or the user opens with it),
+    // never the all-documents / all-spreadsheets scopes.
+    private val TASK_SCOPES = listOf(
+        Scope(SCOPE_DRIVE_FILE),
+        Scope(SCOPE_GMAIL_READONLY),
+        Scope(SCOPE_GMAIL_COMPOSE)
+>>>>>>> 953ed56 (Update project with latest changes)
     )
 
     private data class CachedToken(

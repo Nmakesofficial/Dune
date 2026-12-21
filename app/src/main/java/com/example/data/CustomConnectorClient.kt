@@ -395,6 +395,11 @@ class CustomConnectorClient {
     }
 
     private fun openSafeHttps(urlStr: String, method: String): HttpURLConnection {
+<<<<<<< HEAD
+=======
+        // Always called from Dispatchers.IO: resolve + verify all addresses right before connecting.
+        OutboundUrlGuard.assertPublicHost(java.net.URI(urlStr).host.orEmpty())
+>>>>>>> 953ed56 (Update project with latest changes)
         val conn = URL(urlStr).openConnection() as HttpURLConnection
         conn.instanceFollowRedirects = false
         conn.requestMethod = method
@@ -444,6 +449,7 @@ class CustomConnectorClient {
             }
             val host = uri.host?.lowercase()?.trim()
                 ?: throw IllegalArgumentException("Endpoint URL must include a valid domain name.")
+<<<<<<< HEAD
             if (host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
                 throw IllegalArgumentException("Localhost and internal network hosts are blocked for safety.")
             }
@@ -453,6 +459,10 @@ class CustomConnectorClient {
             }.getOrNull()
             if (addr != null && (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress)) {
                 throw IllegalArgumentException("Private or loopback IP addresses are blocked for safety.")
+=======
+            if (OutboundUrlGuard.isForbiddenHostLiteral(host)) {
+                throw IllegalArgumentException("Localhost, internal and private network hosts are blocked for safety.")
+>>>>>>> 953ed56 (Update project with latest changes)
             }
             return uri.toASCIIString()
         }

@@ -33,6 +33,10 @@ import com.example.data.NotebookFormatConverter
 import com.example.data.PreferencesRepository
 import com.example.data.SavedAiTaskData
 import com.example.data.SavedConnectorMetadata
+<<<<<<< HEAD
+=======
+import com.example.data.WebsiteMcpAgentContext
+>>>>>>> 953ed56 (Update project with latest changes)
 import com.example.data.WebsiteMcpClient
 import com.example.data.WebsiteMcpTemplateBuilder
 import com.example.data.WebsiteMcpTokenRegistry
@@ -1689,11 +1693,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun manageWebsiteInChat(site: WebsiteMcpSite) {
         val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+<<<<<<< HEAD
         val toolList = site.tools.take(10).joinToString(", ") { it.name }.ifBlank { "get_site_content" }
         val prompt = if (isAr) {
             "ساعدني في إدارة موقعي \"${site.name}\" (${site.mcpEndpointUrl}). الأدوات المتاحة عبر MCP: $toolList. اقترح تحديثات واضحة للقسم الرئيسي والمحتوى."
         } else {
             "Help me manage my website \"${site.name}\" (${site.mcpEndpointUrl}). Available MCP tools: $toolList. Suggest updates and exact tool inputs."
+=======
+        val prompt = if (isAr) {
+            "أريد إدارة موقعي \"${site.name}\" بالذكاء الاصطناعي. اعرض لي محتواه الحالي أولاً ثم اسألني ماذا أريد تغييره."
+        } else {
+            "I want to manage my website \"${site.name}\" with AI. Show me its current content first, then ask what I want to change."
+>>>>>>> 953ed56 (Update project with latest changes)
         }
         mutateActiveConnectors { it + WorkspaceConnector.WEBSITE_MCP.id }
         _uiState.update {
@@ -2677,6 +2688,32 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // When the Website MCP connector is on, the chat model may manage the connected websites
+        // through their MCP tools (destructive tools are never exposed to it).
+        val websiteMcpAgent = if (WorkspaceConnector.WEBSITE_MCP in currentState.activeConnectors) {
+            currentState.aiTaskState.connectedWebsites
+                .takeIf { it.isNotEmpty() }
+                ?.let { sites ->
+                    WebsiteMcpAgentContext(
+                        sites = sites,
+                        client = websiteMcpClient,
+                        tokenProvider = { siteId -> WebsiteMcpTokenRegistry.getToken(siteId) },
+                        onToolRun = { site, tool, success, summary ->
+                            appendAiTaskRun(
+                                category = AiTaskCategory.WEBSITE_MCP,
+                                title = "${site.name}: ${tool.name}",
+                                summary = summary,
+                                status = if (success) AiTaskRunStatus.DONE else AiTaskRunStatus.ERROR,
+                                targetUrl = site.siteUrl.takeIf { it.isNotBlank() }
+                            )
+                        }
+                    )
+                }
+                ?.takeIf { it.hasTools }
+        } else {
+            null
+        }
+
         replyJob?.cancel()
         replyJob = viewModelScope.launch {
             try {
@@ -2698,6 +2735,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     connectedStoreName = prefs.connectedStoreName,
                     connectedStorePlatform = prefs.connectedStorePlatform,
                     connectedStoreUrl = prefs.connectedStoreUrl,
+                    websiteMcp = websiteMcpAgent,
                     history = historySnapshot,
                     onStreamDelta = { accumulated -> upsertLiveStreamText(accumulated) }
                 )

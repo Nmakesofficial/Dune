@@ -10,12 +10,15 @@ import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.FunctionDeclaration
+import com.google.firebase.ai.type.FunctionResponsePart
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingConfig
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -26,6 +29,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.json.JSONObject
 import java.io.File
 
 /**
@@ -62,6 +68,7 @@ class GeminiAiService(
         private const val ROUTER_TIMEOUT_MS = 5_000L
 
         private const val MAX_IMAGE_DIM_PX = 1536
+        private const val TOOL_CHAT_TIMEOUT_MS = 150_000L
         private const val MAX_TEXT_FILE_CHARS = InputLimits.MAX_FILE_SNIPPET_CHARS
 
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
@@ -121,6 +128,22 @@ class GeminiAiService(
             maxOutputTokens = maxTokens
             thinkingConfig = thinking
         },
+        systemInstruction = content { text(systemPrompt) }
+    )
+
+    private fun buildToolModel(
+        modelName: String,
+        thinking: ThinkingConfig,
+        systemPrompt: String,
+        maxTokens: Int,
+        declarations: List<FunctionDeclaration>
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        generationConfig = generationConfig {
+            maxOutputTokens = maxTokens
+            thinkingConfig = thinking
+        },
+        tools = listOf(Tool.functionDeclarations(declarations)),
         systemInstruction = content { text(systemPrompt) }
     )
 
@@ -214,6 +237,57 @@ class GeminiAiService(
             buffer.toString().trim()
         }
         return reply to if (isRetry) MODEL_FAST_TEXT else MODEL_PRIMARY_TEXT
+    }
+
+    /**
+     * Multi-turn chat reply where the model may call functions (Website MCP tools).
+     * Each requested call is executed through [executeTool] and its result is sent back to the
+     * model, up to [maxToolRounds] rounds; then the model must give its final answer.
+     * Returns the final text and the model that produced it. One attempt per call.
+     */
+    suspend fun toolChatReply(
+        systemPrompt: String,
+        history: List<Content>,
+        userContent: Content,
+        declarations: List<FunctionDeclaration>,
+        deepThinking: Boolean,
+        executeTool: suspend (name: String, args: JSONObject) -> String,
+        maxTokens: Int = 4096,
+        maxToolRounds: Int = 6,
+        onProgress: ((String) -> Unit)? = null,
+        isRetry: Boolean = false
+    ): Pair<String, String> {
+        if (!isRetry) rateLimiter.acquireOrThrow(userKeyProvider())
+        val modelName = if (isRetry) MODEL_FAST_TEXT else MODEL_PRIMARY_TEXT
+        val thinking = if (isRetry) {
+            budgetThinking(0)
+        } else {
+            levelThinking(if (deepThinking) ThinkingLevel.MEDIUM else ThinkingLevel.LOW)
+        }
+        val model = buildToolModel(modelName, thinking, systemPrompt, maxTokens, declarations)
+        val text = withTimeout(TOOL_CHAT_TIMEOUT_MS) {
+            val chat = model.startChat(history = history)
+            var response = chat.sendMessage(userContent)
+            var rounds = 0
+            while (response.functionCalls.isNotEmpty()) {
+                if (rounds >= maxToolRounds) {
+                    response = chat.sendMessage(
+                        "Tool-call limit reached. Answer now using only what you already have, without calling more functions."
+                    )
+                    break
+                }
+                rounds++
+                val parts = response.functionCalls.map { call ->
+                    onProgress?.invoke("⏳ ${call.name}…")
+                    val args = runCatching { JSONObject(JsonObject(call.args).toString()) }.getOrDefault(JSONObject())
+                    val output = executeTool(call.name, args)
+                    FunctionResponsePart(call.name, JsonObject(mapOf("result" to JsonPrimitive(output))))
+                }
+                response = chat.sendMessage(content("function") { parts.forEach { part(it) } })
+            }
+            response.text.orEmpty().trim()
+        }
+        return text to modelName
     }
 
     /**

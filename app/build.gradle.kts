@@ -124,6 +124,8 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
   implementation(platform(libs.firebase.bom))
+  // JsonObject/JsonPrimitive are used for Gemini function-calling (Website MCP agent).
+  implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
   implementation(libs.androidx.biometric)
   // biometric 1.1.0 pulls an old fragment library that breaks Activity Result APIs
   // (lint error, and a "lower 16 bits for requestCode" crash). Force a modern one.

@@ -66,6 +66,12 @@ class WebsiteMcpClient(
         private const val CONNECT_TIMEOUT_MS = 12_000
         private const val READ_TIMEOUT_MS = 45_000
         private const val MAX_RESPONSE_CHARS = 250_000
+<<<<<<< HEAD
+=======
+        private const val MAX_SCHEMA_CHARS = 8_000
+        private val DESTRUCTIVE_NAME =
+            Regex("(delete|remove|drop|destroy|purge|wipe|erase|truncate)", RegexOption.IGNORE_CASE)
+>>>>>>> 953ed56 (Update project with latest changes)
     }
 
     private val requestIdGen = AtomicLong(1L)
@@ -127,11 +133,24 @@ class WebsiteMcpClient(
                     val paramNames = buildList {
                         props?.keys()?.forEach { add(it) }
                     }
+<<<<<<< HEAD
+=======
+                    val schemaJson = item.optJSONObject("inputSchema")?.toString().orEmpty()
+                        .takeIf { it.length <= MAX_SCHEMA_CHARS }.orEmpty()
+                    val destructive = item.optJSONObject("annotations")?.optBoolean("destructiveHint", false) == true ||
+                        DESTRUCTIVE_NAME.containsMatchIn(name)
+>>>>>>> 953ed56 (Update project with latest changes)
                     add(
                         WebsiteMcpTool(
                             name = name,
                             description = item.optString("description").trim(),
+<<<<<<< HEAD
                             parameterNames = paramNames
+=======
+                            parameterNames = paramNames,
+                            inputSchemaJson = schemaJson,
+                            isDestructive = destructive
+>>>>>>> 953ed56 (Update project with latest changes)
                         )
                     )
                 }
@@ -209,12 +228,17 @@ class WebsiteMcpClient(
         require(uri.userInfo.isNullOrEmpty()) {
             "MCP URL must not embed credentials."
         }
+<<<<<<< HEAD
         require(!isBlockedPrivateHost(host)) {
+=======
+        require(!OutboundUrlGuard.isForbiddenHostLiteral(host)) {
+>>>>>>> 953ed56 (Update project with latest changes)
             "Private, local, and link-local addresses are not allowed for Website MCP."
         }
         return trimmed.trimEnd('/')
     }
 
+<<<<<<< HEAD
     private fun isBlockedPrivateHost(host: String): Boolean {
         if (host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return true
         // Fast literal check before resolving numeric IPs (avoid blocking normal public domains via DNS delay)
@@ -237,6 +261,8 @@ class WebsiteMcpClient(
         return false
     }
 
+=======
+>>>>>>> 953ed56 (Update project with latest changes)
     private class SessionExpiredException(message: String) : IOException(message)
 
     private suspend fun sendRpc(
@@ -255,6 +281,15 @@ class WebsiteMcpClient(
             put("params", params)
         }.toString().toByteArray(Charsets.UTF_8)
 
+<<<<<<< HEAD
+=======
+        // Resolve + verify every address right before connecting (blocks DNS rebinding to private ranges).
+        val targetUri = URI(endpointUrl)
+        val isTestLoopback = allowInsecureLoopbackForTest && targetUri.scheme.equals("http", ignoreCase = true) &&
+            targetUri.host.orEmpty().lowercase() in setOf("127.0.0.1", "localhost", "::1")
+        if (!isTestLoopback) OutboundUrlGuard.assertPublicHost(targetUri.host.orEmpty())
+
+>>>>>>> 953ed56 (Update project with latest changes)
         val conn = (URL(endpointUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = CONNECT_TIMEOUT_MS

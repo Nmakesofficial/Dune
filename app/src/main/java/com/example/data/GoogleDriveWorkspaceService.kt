@@ -321,7 +321,12 @@ class GoogleDriveWorkspaceService(
                 val parsedMsg = runCatching {
                     JSONObject(body).optJSONObject("error")?.optString("message")
                 }.getOrNull()?.takeIf { !it.isNullOrBlank() }
-                throw IOException("Google Drive API error ($status): ${parsedMsg ?: body.take(240)}")
+                val message = when (status) {
+                    401 -> "Google Drive authorization expired (401). Please reconnect Google Drive. ${parsedMsg.orEmpty()}".trim()
+                    403 -> "Google Drive access denied (403). Make sure the Google Drive API is enabled in Google Cloud Console. ${parsedMsg.orEmpty()}".trim()
+                    else -> "Google Drive API error ($status): ${parsedMsg ?: body.take(240)}"
+                }
+                throw GoogleWorkspaceHttpException(status, message)
             }
             body
         } finally {

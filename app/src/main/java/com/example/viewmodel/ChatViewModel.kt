@@ -25,6 +25,7 @@ import com.example.data.GitHubConnectorService
 import com.example.data.GoogleDriveWorkspaceService
 import com.example.data.GoogleWorkspaceAuthManager
 import com.example.data.GoogleWorkspaceAuthStatus
+import com.example.data.GoogleWorkspaceHttpException
 import com.example.data.GoogleWorkspaceTaskService
 import com.example.data.InputTooLargeException
 import com.example.data.MapsConnectorService
@@ -33,14 +34,12 @@ import com.example.data.NotebookFormatConverter
 import com.example.data.PreferencesRepository
 import com.example.data.SavedAiTaskData
 import com.example.data.SavedConnectorMetadata
-<<<<<<< HEAD
-=======
 import com.example.data.WebsiteMcpAgentContext
->>>>>>> 953ed56 (Update project with latest changes)
 import com.example.data.WebsiteMcpClient
 import com.example.data.WebsiteMcpTemplateBuilder
 import com.example.data.WebsiteMcpTokenRegistry
 import com.example.data.WorkspaceAuthOutcome
+import com.example.data.WorkspaceAuthScope
 import com.example.security.CrashlyticsReporter
 import com.example.model.AdsPreferences
 import com.example.model.AiTaskCategory
@@ -65,6 +64,7 @@ import com.example.model.ExternalConnectorsUiState
 import com.example.model.WebsiteMcpSite
 import com.example.model.WebsiteMcpTool
 import com.example.model.WorkspaceConnector
+import com.example.model.DunePreferences
 import com.example.model.EnglishFontStyle
 import com.example.model.GeneratedImagePreview
 import com.example.model.HighlightTone
@@ -119,7 +119,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val mapsService = MapsConnectorService()
     private val customConnectorClient = CustomConnectorClient()
 
-    private val _uiState = MutableStateFlow(ChatUiState(verseSeed = Random.nextInt(0, 1000)))
+    private val initialDeviceLanguage = PreferencesRepository.resolveDeviceDefaultLanguage(application)
+    private val _uiState = MutableStateFlow(
+        ChatUiState(
+            preferences = DunePreferences(
+                language = initialDeviceLanguage,
+                voiceLanguage = initialDeviceLanguage
+            ),
+            verseSeed = Random.nextInt(0, 1000)
+        )
+    )
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
     private var replyJob: Job? = null
@@ -129,7 +138,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var historyLoadJob: Job? = null
     private var pendingWorkspaceAction: (suspend (String) -> Unit)? = null
     private var pendingTaskWorkspaceAction: (suspend (String) -> Unit)? = null
-    private var pendingConsentForTasks: Boolean = false
+    private var pendingConsentScope: WorkspaceAuthScope = WorkspaceAuthScope.DRIVE_AND_COLAB
 
     private data class TurnOptions(
         val thinking: Boolean,
@@ -173,7 +182,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         historyOwner.value = null // pause autosave while the in-memory chats are swapped
         pendingTaskWorkspaceAction = null
-        pendingConsentForTasks = false
+        pendingConsentScope = WorkspaceAuthScope.DRIVE_AND_COLAB
         WebsiteMcpTokenRegistry.clearAll()
         ExternalConnectorCredentials.clearAll()
         CustomConnectorTokenRegistry.clearAll()
@@ -373,8 +382,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         mutateActiveConnectors { current ->
             if (connectorId in current) current - connectorId else current + connectorId
         }
-        if (turningOn && (connectorId == WorkspaceConnector.DRIVE.id || connectorId == WorkspaceConnector.COLAB_MCP.id)) {
-            ensureGoogleWorkspaceAuthorized(silentOnly = false)
+        if (turningOn && connectorId == WorkspaceConnector.DRIVE.id) {
+            ensureGoogleWorkspaceAuthorized(scope = WorkspaceAuthScope.DRIVE_ONLY, silentOnly = false)
+        } else if (turningOn && connectorId == WorkspaceConnector.COLAB_MCP.id) {
+            ensureGoogleWorkspaceAuthorized(scope = WorkspaceAuthScope.COLAB_ONLY, silentOnly = false)
         } else if (turningOn && (connectorId == WorkspaceConnector.GMAIL.id || connectorId == WorkspaceConnector.DOCS.id || connectorId == WorkspaceConnector.SHEETS.id)) {
             ensureGoogleTasksAuthorized(silentOnly = true)
         }
@@ -390,19 +401,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         if (turningOn) {
-            ensureGoogleWorkspaceAuthorized(silentOnly = false)
+            ensureGoogleWorkspaceAuthorized(scope = WorkspaceAuthScope.DRIVE_ONLY, silentOnly = false)
         }
     }
 
     fun connectGoogleWorkspace() {
-        ensureGoogleWorkspaceAuthorized(silentOnly = false) {
-            val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        ensureGoogleWorkspaceAuthorized(
+            scope = WorkspaceAuthScope.DRIVE_AND_COLAB,
+            silentOnly = false,
+            fallbackToDriveOnUnavailable = true
+        ) {
+            val hasColab = GoogleWorkspaceAuthManager.getValidCachedColabToken() != null
             _uiState.update {
                 it.copy(
-                    statusBannerMessage = if (isAr) {
-                        "تم ربط Google Drive وColab MCP"
-                    } else {
-                        "Google Drive & Colab MCP connected"
+                    statusBannerMessage = when {
+                        hasColab && isAr -> "تم ربط Google Drive وColab MCP"
+                        hasColab -> "Google Drive & Colab MCP connected"
+                        isAr -> "تم ربط Google Drive (تأكّد من تفعيل Colab MCP API)"
+                        else -> "Google Drive connected (enable Colaboratory API for Colab MCP)"
                     }
                 )
             }
@@ -419,13 +436,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onWorkspaceAuthorizationResult(data: Intent?) {
-        val forTasks = pendingConsentForTasks
-        pendingConsentForTasks = false
+    fun onWorkspaceAuthorizationResult(
+        data: Intent?,
+        resultCode: Int = android.app.Activity.RESULT_OK
+    ) {
+        val consentScope = pendingConsentScope
+        pendingConsentScope = WorkspaceAuthScope.DRIVE_AND_COLAB
+        val forTasks = consentScope == WorkspaceAuthScope.TASKS
         val outcome = GoogleWorkspaceAuthManager.handleAuthorizationActivityResult(
             context = getApplication(),
             data = data,
-            forTasks = forTasks
+            forTasks = forTasks,
+            scope = consentScope,
+            resultCode = resultCode
         )
         val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
         if (forTasks) {
@@ -472,36 +495,45 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (pendingAction != null) {
                     viewModelScope.launch { pendingAction(outcome.accessToken) }
                 } else {
-                    _uiState.update {
-                        it.copy(
-                            statusBannerMessage = if (isAr) {
-                                "تم تفعيل صلاحيات Google Drive وColab MCP"
-                            } else {
-                                "Google Drive & Colab MCP authorized"
-                            }
-                        )
+                    val label = when (consentScope) {
+                        WorkspaceAuthScope.DRIVE_ONLY -> if (isAr) "تم تفعيل صلاحيات Google Drive" else "Google Drive authorized"
+                        WorkspaceAuthScope.COLAB_ONLY -> if (isAr) "تم تفعيل صلاحيات Google Colab MCP" else "Google Colab MCP authorized"
+                        else -> if (isAr) "تم تفعيل صلاحيات Google Drive وColab MCP" else "Google Drive & Colab MCP authorized"
                     }
+                    _uiState.update { it.copy(statusBannerMessage = label) }
                 }
             }
             is WorkspaceAuthOutcome.NeedsConsent -> Unit
             is WorkspaceAuthOutcome.Unavailable -> {
-                _uiState.update { it.copy(statusBannerMessage = outcome.message) }
+                if (consentScope == WorkspaceAuthScope.DRIVE_AND_COLAB &&
+                    !outcome.message.contains("cancelled", ignoreCase = true)
+                ) {
+                    ensureGoogleWorkspaceAuthorized(
+                        scope = WorkspaceAuthScope.DRIVE_ONLY,
+                        silentOnly = false,
+                        onAuthorized = pendingAction
+                    )
+                } else {
+                    _uiState.update { it.copy(statusBannerMessage = outcome.message) }
+                }
             }
         }
     }
 
     private fun ensureGoogleWorkspaceAuthorized(
+        scope: WorkspaceAuthScope = WorkspaceAuthScope.DRIVE_AND_COLAB,
         silentOnly: Boolean,
+        fallbackToDriveOnUnavailable: Boolean = false,
         onAuthorized: (suspend (String) -> Unit)? = null
     ) {
         viewModelScope.launch {
-            when (val outcome = GoogleWorkspaceAuthManager.requestAuthorization(getApplication())) {
+            when (val outcome = GoogleWorkspaceAuthManager.requestForScope(getApplication(), scope)) {
                 is WorkspaceAuthOutcome.Authorized -> {
                     onAuthorized?.invoke(outcome.accessToken)
                 }
                 is WorkspaceAuthOutcome.NeedsConsent -> {
                     if (!silentOnly) {
-                        pendingConsentForTasks = false
+                        pendingConsentScope = scope
                         pendingWorkspaceAction = onAuthorized
                         _uiState.update {
                             it.copy(
@@ -512,7 +544,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 is WorkspaceAuthOutcome.Unavailable -> {
-                    if (!silentOnly) {
+                    if (fallbackToDriveOnUnavailable &&
+                        scope == WorkspaceAuthScope.DRIVE_AND_COLAB &&
+                        !outcome.message.contains("cancelled", ignoreCase = true)
+                    ) {
+                        ensureGoogleWorkspaceAuthorized(
+                            scope = WorkspaceAuthScope.DRIVE_ONLY,
+                            silentOnly = silentOnly,
+                            fallbackToDriveOnUnavailable = false,
+                            onAuthorized = onAuthorized
+                        )
+                    } else if (!silentOnly) {
                         _uiState.update { it.copy(statusBannerMessage = outcome.message) }
                     }
                 }
@@ -532,7 +574,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 is WorkspaceAuthOutcome.NeedsConsent -> {
                     if (!silentOnly) {
-                        pendingConsentForTasks = true
+                        pendingConsentScope = WorkspaceAuthScope.TASKS
                         pendingTaskWorkspaceAction = onAuthorized
                         _uiState.update {
                             it.copy(
@@ -1693,18 +1735,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun manageWebsiteInChat(site: WebsiteMcpSite) {
         val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
-<<<<<<< HEAD
-        val toolList = site.tools.take(10).joinToString(", ") { it.name }.ifBlank { "get_site_content" }
-        val prompt = if (isAr) {
-            "ساعدني في إدارة موقعي \"${site.name}\" (${site.mcpEndpointUrl}). الأدوات المتاحة عبر MCP: $toolList. اقترح تحديثات واضحة للقسم الرئيسي والمحتوى."
-        } else {
-            "Help me manage my website \"${site.name}\" (${site.mcpEndpointUrl}). Available MCP tools: $toolList. Suggest updates and exact tool inputs."
-=======
         val prompt = if (isAr) {
             "أريد إدارة موقعي \"${site.name}\" بالذكاء الاصطناعي. اعرض لي محتواه الحالي أولاً ثم اسألني ماذا أريد تغييره."
         } else {
             "I want to manage my website \"${site.name}\" with AI. Show me its current content first, then ask what I want to change."
->>>>>>> 953ed56 (Update project with latest changes)
         }
         mutateActiveConnectors { it + WorkspaceConnector.WEBSITE_MCP.id }
         _uiState.update {
@@ -1868,8 +1902,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.isSyncingDriveMessageId != null) return
         val project = _uiState.value.activeMessages.firstOrNull { it.id == messageId }?.devProject ?: return
         val isAr = project.isArabic || _uiState.value.preferences.language == AppLanguage.ARABIC
-        ensureGoogleWorkspaceAuthorized(silentOnly = false) { token ->
-            syncProjectWithToken(messageId = messageId, project = project, accessToken = token, showSuccessBanner = true, isAr = isAr)
+        ensureGoogleWorkspaceAuthorized(
+            scope = WorkspaceAuthScope.DRIVE_ONLY,
+            silentOnly = false
+        ) { token ->
+            syncProjectWithToken(
+                messageId = messageId,
+                project = project,
+                accessToken = token,
+                showSuccessBanner = true,
+                isAr = isAr,
+                allowReauthRetry = true
+            )
         }
     }
 
@@ -1878,7 +1922,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         project: com.example.model.DevAgentProject,
         accessToken: String,
         showSuccessBanner: Boolean,
-        isAr: Boolean
+        isAr: Boolean,
+        allowReauthRetry: Boolean = true
     ) {
         _uiState.update { it.copy(isSyncingDriveMessageId = messageId) }
         try {
@@ -1911,6 +1956,40 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: GoogleWorkspaceHttpException) {
+            AppLog.w("ChatViewModel", "Google Drive sync HTTP ${e.status}")
+            if (e.status == 401 && allowReauthRetry) {
+                GoogleWorkspaceAuthManager.invalidateScope(WorkspaceAuthScope.DRIVE_ONLY)
+                if (showSuccessBanner) {
+                    ensureGoogleWorkspaceAuthorized(
+                        scope = WorkspaceAuthScope.DRIVE_ONLY,
+                        silentOnly = false
+                    ) { freshToken ->
+                        syncProjectWithToken(
+                            messageId = messageId,
+                            project = project,
+                            accessToken = freshToken,
+                            showSuccessBanner = true,
+                            isAr = isAr,
+                            allowReauthRetry = false
+                        )
+                    }
+                    return
+                }
+            }
+            if (showSuccessBanner) {
+                _uiState.update {
+                    it.copy(
+                        statusBannerMessage = if (isAr) {
+                            "تعذّرت مزامنة Google Drive: ${e.localizedMessage ?: "HTTP ${e.status}"}"
+                        } else {
+                            "Google Drive sync failed: ${e.localizedMessage ?: "HTTP ${e.status}"}"
+                        }
+                    )
+                }
+            }
         } catch (e: Exception) {
             AppLog.w("ChatViewModel", "Google Drive sync failed: ${e.javaClass.simpleName}")
             if (showSuccessBanner) {
@@ -1933,6 +2012,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun runDevFileOnColabMcp(messageId: String, filePath: String? = null) {
         if (_uiState.value.isRunningColabMessageId != null) return
+        runDevFileOnColabMcpInternal(messageId = messageId, filePath = filePath, allowReauthRetry = true)
+    }
+
+    private fun runDevFileOnColabMcpInternal(
+        messageId: String,
+        filePath: String?,
+        allowReauthRetry: Boolean
+    ) {
         val project = _uiState.value.activeMessages.firstOrNull { it.id == messageId }?.devProject ?: return
         val isAr = project.isArabic || _uiState.value.preferences.language == AppLanguage.ARABIC
         val targetFile = project.files.firstOrNull { it.path == (filePath ?: project.selectedFilePath) }
@@ -1945,7 +2032,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val pythonSource = NotebookFormatConverter.extractRunnablePython(targetFile.path, targetFile.content)
         val accelerator = _uiState.value.colabAccelerator
 
-        ensureGoogleWorkspaceAuthorized(silentOnly = false) { token ->
+        ensureGoogleWorkspaceAuthorized(
+            scope = WorkspaceAuthScope.COLAB_ONLY,
+            silentOnly = false
+        ) { token ->
             _uiState.update { it.copy(isRunningColabMessageId = messageId) }
             try {
                 val execResult = colabMcpClient.executePython(
@@ -1976,6 +2066,40 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             if (isAr) "أعاد Colab MCP خطأ أثناء التنفيذ"
                             else "Colab MCP reported an execution error"
+                        }
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: GoogleWorkspaceHttpException) {
+                AppLog.w("ChatViewModel", "Colab MCP HTTP ${e.status}")
+                if (e.status == 401 && allowReauthRetry) {
+                    GoogleWorkspaceAuthManager.invalidateScope(WorkspaceAuthScope.COLAB_ONLY)
+                    runDevFileOnColabMcpInternal(
+                        messageId = messageId,
+                        filePath = filePath,
+                        allowReauthRetry = false
+                    )
+                    return@ensureGoogleWorkspaceAuthorized
+                }
+                val errText = e.localizedMessage ?: "Colab MCP HTTP ${e.status}"
+                mutateMessage(messageId) { msg ->
+                    val p = msg.devProject ?: return@mutateMessage msg
+                    msg.copy(
+                        devProject = p.copy(
+                            lastExecutionError = errText,
+                            lastExecutedAtMillis = System.currentTimeMillis(),
+                            runtimeSpecLabel = "Colab MCP ($accelerator)",
+                            runLogs = (p.runLogs + "[colab-mcp] Failed: $errText").takeLast(12)
+                        )
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        statusBannerMessage = if (isAr) {
+                            "تعذّر التشغيل عبر Colab MCP: $errText"
+                        } else {
+                            "Colab MCP error: $errText"
                         }
                     )
                 }
@@ -2927,7 +3051,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (builtProject != null &&
                     WorkspaceConnector.DRIVE.id in _uiState.value.activeConnectorIds
                 ) {
-                    GoogleWorkspaceAuthManager.getValidCachedToken()?.let { cachedToken ->
+                    GoogleWorkspaceAuthManager.getValidCachedDriveToken()?.let { cachedToken ->
                         viewModelScope.launch {
                             syncProjectWithToken(
                                 messageId = assistantMessage.id,
@@ -3345,7 +3469,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         replyJob?.cancel()
         pendingWorkspaceAction = null
         pendingTaskWorkspaceAction = null
-        pendingConsentForTasks = false
+        pendingConsentScope = WorkspaceAuthScope.DRIVE_AND_COLAB
         GoogleWorkspaceAuthManager.clearCachedToken()
         WebsiteMcpTokenRegistry.clearAll()
         ExternalConnectorCredentials.clearAll()
@@ -3377,7 +3501,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         historyLoadJob?.cancel()
         pendingWorkspaceAction = null
         pendingTaskWorkspaceAction = null
-        pendingConsentForTasks = false
+        pendingConsentScope = WorkspaceAuthScope.DRIVE_AND_COLAB
         GoogleWorkspaceAuthManager.clearCachedToken()
         WebsiteMcpTokenRegistry.clearAll()
         ExternalConnectorCredentials.clearAll()

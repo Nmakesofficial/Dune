@@ -10,15 +10,12 @@ import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.FunctionDeclaration
-import com.google.firebase.ai.type.FunctionResponsePart
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingConfig
 import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -29,9 +26,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import org.json.JSONObject
 import java.io.File
 
 /**
@@ -61,17 +55,18 @@ class GeminiAiService(
         val MODEL_FAST_TEXT = "gemini-3.5-flash-lite"
         const val MODEL_TTS = "gemini-3.8-flash-lite-tts"
 
+        private const val FAST_TIMEOUT_MS = 15_000L
         private const val PRIMARY_TIMEOUT_MS = 25_000L
-        private const val FALLBACK_TIMEOUT_MS = 35_000L
-        private const val VOICE_TIMEOUT_MS = 25_000L
+        private const val FALLBACK_TIMEOUT_MS = 30_000L
+        private const val VOICE_FAST_TIMEOUT_MS = 12_000L
+        private const val VOICE_FALLBACK_TIMEOUT_MS = 22_000L
         private const val IMAGE_TIMEOUT_MS = 120_000L
         private const val ROUTER_TIMEOUT_MS = 5_000L
 
         private const val MAX_IMAGE_DIM_PX = 1536
-        private const val TOOL_CHAT_TIMEOUT_MS = 150_000L
         private const val MAX_TEXT_FILE_CHARS = InputLimits.MAX_FILE_SNIPPET_CHARS
 
-        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|500|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
         private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
             "unavailable",
@@ -82,40 +77,45 @@ class GeminiAiService(
             "quota",
             "rate limit",
             "too many requests",
-            "deadline exceeded"
+            "deadline exceeded",
+            "internal error"
         )
     }
 
     private val appContext = context.applicationContext ?: context
 
+    private val voiceSystemPrompt =
+        SymphonyPrompt.CORE + "You are speaking aloud: be warm, calm and brief, no Markdown. " +
+            "Reply in the exact language of the user (Arabic or English or the requested spoken language). " +
+            "Keep voice replies natural, concise (2 to 4 clear sentences), conversational, and free of raw markdown symbols, tables, or code fences unless explicitly asked."
+
     private val fastVoiceModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
+        buildTextModel(
+            modelName = MODEL_FAST_TEXT,
+            thinking = levelThinking(ThinkingLevel.MINIMAL),
+            systemPrompt = voiceSystemPrompt,
+            maxTokens = 1024
+        )
+    }
+
+    private val fallbackVoiceModel: GenerativeModel by lazy {
+        buildTextModel(
             modelName = MODEL_VOICE_CHAT,
-            generationConfig = generationConfig {
-                maxOutputTokens = 1024
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.LOW
-                }
-            },
-            systemInstruction = content {
-                text(
-                    SymphonyPrompt.CORE + "You are speaking aloud: be warm, calm and brief, no Markdown. " +
-                        "Reply in the exact language of the user (Arabic or English or the requested spoken language). " +
-                        "Keep voice replies natural, concise (2 to 4 clear sentences), conversational, and free of raw markdown symbols, tables, or code fences unless explicitly asked."
-                )
-            }
+            thinking = levelThinking(ThinkingLevel.LOW),
+            systemPrompt = voiceSystemPrompt,
+            maxTokens = 1024
         )
     }
 
     private val imageEngine: CloudflareImageService by lazy { CloudflareImageService(appContext) }
 
-    /** Gemini 3.x models are tuned with [ThinkingLevel]. */
+    /**
+     * Gemini 3.x models are tuned with [ThinkingLevel].
+     * - `gemini-helium` supports LOW/MEDIUM/HIGH (never MINIMAL).
+     * - `gemini-3.5-flash-lite` supports MINIMAL/LOW/MEDIUM/HIGH (default MINIMAL).
+     */
     private fun levelThinking(level: ThinkingLevel): ThinkingConfig =
         thinkingConfig { thinkingLevel = level }
-
-    /** Gemini 2.5 models are tuned with a token budget; 0 turns thinking off. */
-    private fun budgetThinking(budget: Int): ThinkingConfig =
-        thinkingConfig { thinkingBudget = budget }
 
     private fun buildTextModel(
         modelName: String,
@@ -128,22 +128,6 @@ class GeminiAiService(
             maxOutputTokens = maxTokens
             thinkingConfig = thinking
         },
-        systemInstruction = content { text(systemPrompt) }
-    )
-
-    private fun buildToolModel(
-        modelName: String,
-        thinking: ThinkingConfig,
-        systemPrompt: String,
-        maxTokens: Int,
-        declarations: List<FunctionDeclaration>
-    ): GenerativeModel = Firebase.ai.generativeModel(
-        modelName = modelName,
-        generationConfig = generationConfig {
-            maxOutputTokens = maxTokens
-            thinkingConfig = thinking
-        },
-        tools = listOf(Tool.functionDeclarations(declarations)),
         systemInstruction = content { text(systemPrompt) }
     )
 
@@ -181,31 +165,35 @@ class GeminiAiService(
 
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
+        primaryModelName: String,
         fallback: GenerativeModel,
+        fallbackModelName: String,
         primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS,
+        fallbackTimeoutMs: Long = FALLBACK_TIMEOUT_MS,
         block: suspend (GenerativeModel) -> T
     ): Pair<T, String> {
         try {
             val result = withTimeout(primaryTimeoutMs) { block(primary) }
-            return result to MODEL_PRIMARY_TEXT
+            return result to primaryModelName
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            AppLog.w(TAG, "Primary model ($MODEL_PRIMARY_TEXT) timed out after ${primaryTimeoutMs}ms; failing over to $MODEL_FAST_TEXT", e)
+            AppLog.w(TAG, "Primary model ($primaryModelName) timed out after ${primaryTimeoutMs}ms; failing over to $fallbackModelName", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!isTransientAiFailure(e)) {
                 throw e
             }
-            AppLog.w(TAG, "Primary model ($MODEL_PRIMARY_TEXT) transient error; failing over to $MODEL_FAST_TEXT", e)
+            AppLog.w(TAG, "Primary model ($primaryModelName) transient error; failing over to $fallbackModelName", e)
         }
-        val fallbackResult = withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
-        return fallbackResult to MODEL_FAST_TEXT
+        val fallbackResult = withTimeout(fallbackTimeoutMs) { block(fallback) }
+        return fallbackResult to fallbackModelName
     }
 
     /**
-     * Streams a multi-turn (optionally multimodal) chat reply using `gemini-helium`
-     * One attempt per call; the caller decides whether to retry (the retry uses the fast model).
+     * Streams a multi-turn (optionally multimodal) chat reply with instant split-timeout failover.
+     * - Standard fast chat uses `gemini-3.5-flash-lite` (MINIMAL) first, failing over to `gemini-helium` (LOW).
+     * - Deep thinking uses `gemini-helium` (MEDIUM) first, failing over to `gemini-3.5-flash-lite` (LOW).
      */
     suspend fun streamChatReply(
         systemPrompt: String,
@@ -216,15 +204,27 @@ class GeminiAiService(
         onAccumulatedText: ((String) -> Unit)? = null,
         isRetry: Boolean = false
     ): Pair<String, String> {
-        // A retry belongs to the same user request, so it does not use a second rate-limit slot.
         if (!isRetry) rateLimiter.acquireOrThrow(userKeyProvider())
-        // LOW by default, MEDIUM when the user toggles deep thinking.
-        val primaryLevel = if (deepThinking) ThinkingLevel.MEDIUM else ThinkingLevel.LOW
-        val primary = buildTextModel(MODEL_PRIMARY_TEXT, levelThinking(primaryLevel), systemPrompt, maxTokens)
-        val fallback = buildTextModel(MODEL_FAST_TEXT, budgetThinking(0), systemPrompt, maxTokens)
 
-        val model = if (isRetry) fallback else primary
-        val reply = withTimeout(if (isRetry) FALLBACK_TIMEOUT_MS else PRIMARY_TIMEOUT_MS) {
+        val primaryName = if (deepThinking) MODEL_PRIMARY_TEXT else MODEL_FAST_TEXT
+        val primaryThinking = if (deepThinking) levelThinking(ThinkingLevel.MEDIUM) else levelThinking(ThinkingLevel.MINIMAL)
+        val primaryTimeout = if (deepThinking) PRIMARY_TIMEOUT_MS else FAST_TIMEOUT_MS
+
+        val fallbackName = if (deepThinking) MODEL_FAST_TEXT else MODEL_PRIMARY_TEXT
+        val fallbackThinking = levelThinking(ThinkingLevel.LOW)
+        val fallbackTimeout = if (deepThinking) FALLBACK_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
+
+        val primary = buildTextModel(primaryName, primaryThinking, systemPrompt, maxTokens)
+        val fallback = buildTextModel(fallbackName, fallbackThinking, systemPrompt, maxTokens)
+
+        return runWithFallback(
+            primary = primary,
+            primaryModelName = primaryName,
+            fallback = fallback,
+            fallbackModelName = fallbackName,
+            primaryTimeoutMs = primaryTimeout,
+            fallbackTimeoutMs = fallbackTimeout
+        ) { model ->
             val chat = model.startChat(history = history)
             val buffer = StringBuilder()
             chat.sendMessageStream(userContent).collect { chunk ->
@@ -236,62 +236,11 @@ class GeminiAiService(
             }
             buffer.toString().trim()
         }
-        return reply to if (isRetry) MODEL_FAST_TEXT else MODEL_PRIMARY_TEXT
     }
 
     /**
-     * Multi-turn chat reply where the model may call functions (Website MCP tools).
-     * Each requested call is executed through [executeTool] and its result is sent back to the
-     * model, up to [maxToolRounds] rounds; then the model must give its final answer.
-     * Returns the final text and the model that produced it. One attempt per call.
-     */
-    suspend fun toolChatReply(
-        systemPrompt: String,
-        history: List<Content>,
-        userContent: Content,
-        declarations: List<FunctionDeclaration>,
-        deepThinking: Boolean,
-        executeTool: suspend (name: String, args: JSONObject) -> String,
-        maxTokens: Int = 4096,
-        maxToolRounds: Int = 6,
-        onProgress: ((String) -> Unit)? = null,
-        isRetry: Boolean = false
-    ): Pair<String, String> {
-        if (!isRetry) rateLimiter.acquireOrThrow(userKeyProvider())
-        val modelName = if (isRetry) MODEL_FAST_TEXT else MODEL_PRIMARY_TEXT
-        val thinking = if (isRetry) {
-            budgetThinking(0)
-        } else {
-            levelThinking(if (deepThinking) ThinkingLevel.MEDIUM else ThinkingLevel.LOW)
-        }
-        val model = buildToolModel(modelName, thinking, systemPrompt, maxTokens, declarations)
-        val text = withTimeout(TOOL_CHAT_TIMEOUT_MS) {
-            val chat = model.startChat(history = history)
-            var response = chat.sendMessage(userContent)
-            var rounds = 0
-            while (response.functionCalls.isNotEmpty()) {
-                if (rounds >= maxToolRounds) {
-                    response = chat.sendMessage(
-                        "Tool-call limit reached. Answer now using only what you already have, without calling more functions."
-                    )
-                    break
-                }
-                rounds++
-                val parts = response.functionCalls.map { call ->
-                    onProgress?.invoke("⏳ ${call.name}…")
-                    val args = runCatching { JSONObject(JsonObject(call.args).toString()) }.getOrDefault(JSONObject())
-                    val output = executeTool(call.name, args)
-                    FunctionResponsePart(call.name, JsonObject(mapOf("result" to JsonPrimitive(output))))
-                }
-                response = chat.sendMessage(content("function") { parts.forEach { part(it) } })
-            }
-            response.text.orEmpty().trim()
-        }
-        return text to modelName
-    }
-
-    /**
-     * Low-latency voice conversation reply using `gemini-helium` (thinking disabled).
+     * Low-latency voice conversation reply using `gemini-3.5-flash-lite` (MINIMAL)
+     * with automatic failover to `gemini-helium` (LOW).
      */
     suspend fun streamVoiceReply(
         history: List<Content>,
@@ -300,8 +249,15 @@ class GeminiAiService(
         isRetry: Boolean = false
     ): String {
         if (!isRetry) rateLimiter.acquireOrThrow(userKeyProvider())
-        return withTimeout(VOICE_TIMEOUT_MS) {
-            val chat = fastVoiceModel.startChat(history = history)
+        val (reply, _) = runWithFallback(
+            primary = fastVoiceModel,
+            primaryModelName = MODEL_FAST_TEXT,
+            fallback = fallbackVoiceModel,
+            fallbackModelName = MODEL_VOICE_CHAT,
+            primaryTimeoutMs = VOICE_FAST_TIMEOUT_MS,
+            fallbackTimeoutMs = VOICE_FALLBACK_TIMEOUT_MS
+        ) { model ->
+            val chat = model.startChat(history = history)
             val buffer = StringBuilder()
             chat.sendMessageStream(userPrompt).collect { chunk ->
                 val delta = chunk.text
@@ -312,6 +268,7 @@ class GeminiAiService(
             }
             buffer.toString().trim()
         }
+        return reply
     }
 
     /**
@@ -328,24 +285,39 @@ class GeminiAiService(
         primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS
     ): String {
         rateLimiter.acquireOrThrow(userKeyProvider())
-        if (preferFastOnly) {
-            val fast = buildJsonModel(MODEL_FAST_TEXT, budgetThinking(0), systemPrompt, schema, maxTokens)
-            return withTimeout(FALLBACK_TIMEOUT_MS) {
+        val fast = buildJsonModel(MODEL_FAST_TEXT, levelThinking(ThinkingLevel.MINIMAL), systemPrompt, schema, maxTokens)
+        val primary = buildJsonModel(MODEL_PRIMARY_TEXT, levelThinking(thinkingLevel), systemPrompt, schema, maxTokens)
+
+        val (json, _) = if (preferFastOnly) {
+            runWithFallback(
+                primary = fast,
+                primaryModelName = MODEL_FAST_TEXT,
+                fallback = primary,
+                fallbackModelName = MODEL_PRIMARY_TEXT,
+                primaryTimeoutMs = FAST_TIMEOUT_MS,
+                fallbackTimeoutMs = PRIMARY_TIMEOUT_MS
+            ) { model ->
                 val buffer = StringBuilder()
-                fast.generateContentStream(promptContent).collect { chunk ->
+                model.generateContentStream(promptContent).collect { chunk ->
                     buffer.append(chunk.text.orEmpty())
                 }
                 buffer.toString().trim()
             }
-        }
-        val primary = buildJsonModel(MODEL_PRIMARY_TEXT, levelThinking(thinkingLevel), systemPrompt, schema, maxTokens)
-        val fallback = buildJsonModel(MODEL_FAST_TEXT, budgetThinking(0), systemPrompt, schema, maxTokens)
-        val (json, _) = runWithFallback(primary, fallback, primaryTimeoutMs = primaryTimeoutMs) { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(promptContent).collect { chunk ->
-                buffer.append(chunk.text.orEmpty())
+        } else {
+            runWithFallback(
+                primary = primary,
+                primaryModelName = MODEL_PRIMARY_TEXT,
+                fallback = fast,
+                fallbackModelName = MODEL_FAST_TEXT,
+                primaryTimeoutMs = primaryTimeoutMs,
+                fallbackTimeoutMs = FALLBACK_TIMEOUT_MS
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(promptContent).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString().trim()
             }
-            buffer.toString().trim()
         }
         return json
     }

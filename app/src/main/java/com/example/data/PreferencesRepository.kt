@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import androidx.core.os.ConfigurationCompat
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -40,6 +41,28 @@ private val Context.duneDataStore: DataStore<Preferences> by preferencesDataStor
 private const val RULES_DELIMITER = "\u001F"
 
 class PreferencesRepository(private val context: Context) {
+
+    companion object {
+        /** Maps a BCP-47 / ISO language tag to [AppLanguage.ARABIC] or [AppLanguage.ENGLISH]. */
+        fun resolveDefaultAppLanguage(languageCode: String?): AppLanguage {
+            val normalized = languageCode.orEmpty().trim().lowercase(Locale.ROOT)
+            return if (normalized == "ar" || normalized.startsWith("ar-") || normalized.startsWith("ar_")) {
+                AppLanguage.ARABIC
+            } else {
+                AppLanguage.ENGLISH
+            }
+        }
+
+        /** Reads the phone's current default language (Arabic -> AR, English or anything else -> EN). */
+        fun resolveDeviceDefaultLanguage(context: Context? = null): AppLanguage {
+            val systemLang = context?.let {
+                runCatching {
+                    ConfigurationCompat.getLocales(it.resources.configuration).get(0)?.language
+                }.getOrNull()
+            } ?: Locale.getDefault().language
+            return resolveDefaultAppLanguage(systemLang)
+        }
+    }
 
     private object Keys {
         val AUTO_READ_VOICE = booleanPreferencesKey("auto_read_voice")
@@ -105,8 +128,9 @@ class PreferencesRepository(private val context: Context) {
         .map { prefs ->
             val parsedTheme = AppThemeMode.entries.firstOrNull { it.name == prefs[Keys.THEME_MODE] }
                 ?: AppThemeMode.PURE_WHITE
+            val deviceDefaultLang = resolveDeviceDefaultLanguage(context)
             val parsedLang = AppLanguage.entries.firstOrNull { it.name == prefs[Keys.LANGUAGE] }
-                ?: AppLanguage.ENGLISH
+                ?: deviceDefaultLang
             val parsedVoiceLang = AppLanguage.entries.firstOrNull { it.name == prefs[Keys.VOICE_LANGUAGE] }
                 ?: parsedLang
             val parsedEnFont = EnglishFontStyle.entries.firstOrNull { it.name == prefs[Keys.ENGLISH_FONT] }

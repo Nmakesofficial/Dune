@@ -10,6 +10,10 @@ import java.util.Locale
 internal object ReplyRouter {
     const val MIN_ROUTER_CHARS = 12
 
+    /** Instant deterministic routing with zero extra network latency or rate-limit cost. */
+    fun routeFast(userText: String): Pair<ReplyMode, Boolean> =
+        detectKeywordMode(userText) to TinyFishSearchService.isWebSearchQuery(userText)
+
     /**
      * Picks the presentation for a free-form message. Explicit `/commands` and very short messages use the
      * deterministic keyword rules; everything else is routed by [classify], which defaults to plain chat.

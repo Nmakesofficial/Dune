@@ -618,7 +618,7 @@ fun DuneChatScreen(
     val workspaceConsentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        viewModel.onWorkspaceAuthorizationResult(result.data)
+        viewModel.onWorkspaceAuthorizationResult(result.data, result.resultCode)
     }
 
     LaunchedEffect(uiState.pendingConsentId, uiState.pendingConsentIntentSender) {

@@ -107,11 +107,8 @@ class AiTaskStore(context: Context) {
                         .put("name", tool.name)
                         .put("desc", tool.description)
                         .put("params", JSONArray(tool.parameterNames))
-<<<<<<< HEAD
-=======
                         .put("schema", tool.inputSchemaJson)
                         .put("destructive", tool.isDestructive)
->>>>>>> 953ed56 (Update project with latest changes)
                 )
             }
         })
@@ -129,9 +126,6 @@ class AiTaskStore(context: Context) {
                         paramsArr.optString(j).takeIf { it.isNotBlank() }?.let(::add)
                     }
                 }
-<<<<<<< HEAD
-                add(WebsiteMcpTool(name = name, description = t.optString("desc"), parameterNames = params))
-=======
                 add(
                     WebsiteMcpTool(
                         name = name,
@@ -141,7 +135,6 @@ class AiTaskStore(context: Context) {
                         isDestructive = t.optBoolean("destructive", false)
                     )
                 )
->>>>>>> 953ed56 (Update project with latest changes)
             }
         }
         val ts = o.optLong("lastConnectedAt", 0L).takeIf { it > 0L }

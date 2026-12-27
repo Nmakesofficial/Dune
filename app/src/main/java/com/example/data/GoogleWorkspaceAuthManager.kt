@@ -285,14 +285,18 @@ object GoogleWorkspaceAuthManager {
         )
         when (scope) {
             WorkspaceAuthScope.DRIVE_AND_COLAB -> {
-                tokenCache.set(entry)
-                if (grantedScopes.isNullOrEmpty() || SCOPE_DRIVE_FILE in grantedScopes) {
+                val hasDrive = grantedScopes.isNullOrEmpty() || SCOPE_DRIVE_FILE in grantedScopes
+                val hasColab = grantedScopes.isNullOrEmpty() || SCOPE_COLAB in grantedScopes
+                if (hasDrive && hasColab) {
+                    tokenCache.set(entry)
+                }
+                if (hasDrive) {
                     driveTokenCache.set(entry)
                 }
-                if (grantedScopes.isNullOrEmpty() || SCOPE_COLAB in grantedScopes) {
+                if (hasColab) {
                     colabTokenCache.set(entry)
                 }
-                _status.value = GoogleWorkspaceAuthStatus.CONNECTED
+                refreshCombinedStatus()
             }
             WorkspaceAuthScope.DRIVE_ONLY -> {
                 driveTokenCache.set(entry)

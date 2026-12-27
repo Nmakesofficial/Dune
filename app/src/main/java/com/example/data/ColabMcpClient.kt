@@ -348,7 +348,15 @@ class ColabMcpClient(
                     isNotification = true
                 )
             }
-            runCatching { fetchToolsInternal(accessToken) }
+            runCatching {
+                val resp = sendRpcRequest(
+                    accessToken = accessToken,
+                    method = "tools/list",
+                    params = JSONObject(),
+                    isNotification = false
+                )
+                parseAndCacheTools(resp)
+            }
         }
     }
 
@@ -358,6 +366,10 @@ class ColabMcpClient(
             method = "tools/list",
             params = JSONObject()
         )
+        return parseAndCacheTools(resp)
+    }
+
+    private fun parseAndCacheTools(resp: JSONObject): Map<String, ColabMcpToolSpec> {
         val arr = resp.optJSONObject("result")?.optJSONArray("tools") ?: return emptyMap()
         val parsed = linkedMapOf<String, ColabMcpToolSpec>()
         for (i in 0 until arr.length()) {

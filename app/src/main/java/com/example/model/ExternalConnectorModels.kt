@@ -49,6 +49,13 @@ data class CustomConnectorItem(
 )
 
 @Immutable
+data class GitHubBranchSummary(
+    val name: String,
+    val sha: String = "",
+    val isProtected: Boolean = false
+)
+
+@Immutable
 data class GitHubRepoSummary(
     val id: Long,
     val fullName: String,
@@ -93,8 +100,19 @@ data class ExternalConnectorsUiState(
     val gitHubUsername: String = "",
     val gitHubAvatarUrl: String = "",
     val gitHubRepos: List<GitHubRepoSummary> = emptyList(),
+    val gitHubBranches: List<GitHubBranchSummary> = emptyList(),
     val selectedGitHubRepoFullName: String? = null,
+    val selectedGitHubBranch: String = "",
+    val hasChosenGitHubTarget: Boolean = false,
+    val allowPushToMainOnce: Boolean = false,
+    val isGitHubPatSheetOpen: Boolean = false,
+    val isGitHubTargetPickerOpen: Boolean = false,
+    val pendingGitHubPushMessageId: String? = null,
+    val pendingGitHubProjectName: String? = null,
+    val pendingGitHubAllowMain: Boolean = false,
     val lastGitHubOutput: String? = null,
+    val lastGitHubBranch: String = "",
+    val lastGitHubCompareUrl: String? = null,
     // Firebase
     val isFirebaseConnected: Boolean = false,
     val firebaseProjectId: String = "",

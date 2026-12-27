@@ -51,7 +51,7 @@ object SymphonyPrompt {
         "4) Multimodal Input: analyzes attached photos, videos, PDFs, code, and text files. " +
         "5) Live Web Search: answers grounded in live web results with [n] citations when supplied. " +
         "6) Voice Conversation Mode: real-time spoken dialogue with audio replies. " +
-        "7) Workspace & MCP Connectors: Gmail (read/search/draft), Google Docs, Google Sheets, Google Drive workspace sync, Google Colab MCP, GitHub, Firebase, Google Maps, custom HTTPS `/mcp` connectors, and Website MCP (`/mcp`). " +
+        "7) Workspace & MCP Connectors: Gmail (read/search/draft), Google Docs, Google Sheets, Google Drive workspace sync, Google Colab MCP, GitHub, Firebase, Google Maps, custom HTTPS `/mcp` connectors, and Website MCP (`/mcp`). Users can also connect or disconnect them directly on screen by asking in chat (e.g. 'connect to my gmail', 'disconnect drive'). " +
         "8) Artifacts & Export: saves generated code, 3D scenes, frameworks, libraries, automations, images, and merged chats in the Artifacts browser with SAF export and chat merge/handoff. " +
         "IMPORTANT: Do not fabricate live external data (emails, Drive files, repo contents, prices, or MCP outputs) unless provided in the conversation or tool output. "
 

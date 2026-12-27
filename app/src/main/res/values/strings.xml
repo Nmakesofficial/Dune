@@ -215,6 +215,7 @@
     <string name="connectors_action_connect">Connect</string>
     <string name="connectors_action_connected">Connected</string>
     <string name="connectors_action_enable">Enable</string>
+    <string name="connectors_action_disconnect">Disconnect</string>
     <string name="connectors_add_more_cta">Add connectors</string>
     <string name="connectors_sheets_name">Google Sheets</string>
     <string name="cd_close_connectors">Close connectors</string>

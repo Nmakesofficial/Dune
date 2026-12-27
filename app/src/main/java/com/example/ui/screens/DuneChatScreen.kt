@@ -700,16 +700,42 @@ fun DuneChatScreen(
     fun openExternalUrl(url: String) {
         val clean = url.trim()
         if (clean.isEmpty()) return
-        val action = if (clean.startsWith("tel:", ignoreCase = true)) {
+        val ar = viewModel.uiState.value.preferences.language == AppLanguage.ARABIC
+        val lower = clean.lowercase(java.util.Locale.ROOT)
+        if (lower.startsWith("https://") || lower.startsWith("http://")) {
+            val upgraded = if (lower.startsWith("http://")) "https://" + clean.substring(7) else clean
+            val check = com.example.data.AiBrowserSecurityGuard.validateNavigationUrl(upgraded)
+            if (check is com.example.data.UrlGuardDecision.Block) {
+                scope.launch {
+                    snackbarHostState.showSnackbar(check.reason)
+                }
+                return
+            }
+        }
+        if (lower.startsWith("javascript:") || lower.startsWith("data:") ||
+            lower.startsWith("file:") || lower.startsWith("content:") || lower.startsWith("intent:")
+        ) {
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    if (ar) "تم حظر رابط غير آمن" else "Blocked unsafe link"
+                )
+            }
+            return
+        }
+        val targetUri = if (lower.startsWith("http://")) {
+            Uri.parse("https://" + clean.substring(7))
+        } else {
+            Uri.parse(clean)
+        }
+        val action = if (lower.startsWith("tel:")) {
             Intent.ACTION_DIAL
         } else {
             Intent.ACTION_VIEW
         }
-        val intent = Intent(action, Uri.parse(clean)).apply {
+        val intent = Intent(action, targetUri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(intent) }.onFailure {
-            val ar = viewModel.uiState.value.preferences.language == AppLanguage.ARABIC
             scope.launch {
                 snackbarHostState.showSnackbar(
                     if (ar) "لا يوجد متصفح لفتح الرابط" else "No app available to open link"
@@ -1791,6 +1817,7 @@ fun DuneChatScreen(
                 isGoogleWorkspaceAuthorized = uiState.isGoogleWorkspaceAuthorized,
                 isGoogleTaskAuthorized = uiState.aiTaskState.isGoogleTaskAuthorized,
                 onConnectOneClick = viewModel::connectOneClickConnector,
+                onDisconnectOneClick = viewModel::disconnectOneClickConnector,
                 onAddConnectors = {
                     viewModel.dismissConnectorsPopover()
                     viewModel.openConnectorsHub(null)
@@ -1798,12 +1825,15 @@ fun DuneChatScreen(
                 onDismiss = viewModel::dismissConnectorsPopover,
                 modifier = Modifier.animateEnterExit(
                     enter = slideInVertically(
-                        initialOffsetY = { it / 2 },
-                        animationSpec = tween(260)
+                        initialOffsetY = { it },
+                        animationSpec = androidx.compose.animation.core.spring(
+                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
+                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                        )
                     ),
                     exit = slideOutVertically(
-                        targetOffsetY = { it / 2 },
-                        animationSpec = tween(200)
+                        targetOffsetY = { it },
+                        animationSpec = tween(220)
                     )
                 )
             )
@@ -1842,6 +1872,7 @@ fun DuneChatScreen(
                 onRefreshGitHubRepos = viewModel::refreshGitHubRepos,
                 onSelectGitHubRepo = viewModel::selectGitHubRepo,
                 onCreateGitHubRepo = viewModel::createGitHubRepo,
+                onOpenGitHubTargetPicker = { viewModel.openGitHubTargetPicker() },
                 onConnectFirebase = viewModel::connectFirebase,
                 onDisconnectFirebase = viewModel::disconnectFirebase,
                 onLoadFirebaseDocs = viewModel::loadFirebaseDocuments,
@@ -1858,6 +1889,44 @@ fun DuneChatScreen(
                     viewModel.sendConnectorPromptToChat(uiState.connectorsState.activeTab, prompt)
                 },
                 onOpenExternalUrl = ::openExternalUrl
+            )
+        }
+
+        // Smart GitHub Target Picker (New vs Existing repo + safe branch selector)
+        AnimatedVisibility(
+            visible = uiState.connectorsState.isGitHubTargetPickerOpen,
+            enter = slideInHorizontally(
+                initialOffsetX = { it * slideDir },
+                animationSpec = tween(240)
+            ) + fadeIn(tween(180)),
+            exit = slideOutHorizontally(
+                targetOffsetX = { it * slideDir },
+                animationSpec = tween(200)
+            ) + fadeOut(tween(150)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            com.example.ui.components.GitHubTargetPickerSheet(
+                state = uiState.connectorsState,
+                isArabic = isArabicUi,
+                onLoadBranches = viewModel::loadGitHubBranches,
+                onConfirmExisting = viewModel::confirmGitHubTargetExisting,
+                onConfirmNew = viewModel::confirmGitHubTargetNew,
+                onDismiss = viewModel::dismissGitHubTargetPicker
+            )
+        }
+
+        // In-chat GitHub PAT Connect Dialog (shown automatically when user asks to connect GitHub)
+        AnimatedVisibility(
+            visible = uiState.connectorsState.isGitHubPatSheetOpen,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            com.example.ui.components.GitHubPatConnectDialog(
+                state = uiState.connectorsState,
+                isArabic = isArabicUi,
+                onConnect = viewModel::connectGitHub,
+                onDismiss = viewModel::dismissGitHubPatSheet
             )
         }
 

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -144,6 +145,7 @@ fun ConnectorsHubSheet(
     onRefreshGitHubRepos: () -> Unit,
     onSelectGitHubRepo: (fullName: String) -> Unit,
     onCreateGitHubRepo: (name: String, description: String, isPrivate: Boolean) -> Unit,
+    onOpenGitHubTargetPicker: () -> Unit = {},
     onConnectFirebase: (projectId: String, tokenOrKey: String, isApiKey: Boolean, collection: String) -> Unit,
     onDisconnectFirebase: () -> Unit,
     onLoadFirebaseDocs: (projectId: String, collection: String) -> Unit,
@@ -465,6 +467,7 @@ fun ConnectorsHubSheet(
                             onRefresh = onRefreshGitHubRepos,
                             onSelectRepo = onSelectGitHubRepo,
                             onCreateRepo = onCreateGitHubRepo,
+                            onOpenTargetPicker = onOpenGitHubTargetPicker,
                             onAskAi = onAskAiWithContext,
                             onOpenExternalUrl = onOpenExternalUrl
                         )
@@ -933,6 +936,7 @@ private fun GitHubDetailContent(
     onRefresh: () -> Unit,
     onSelectRepo: (String) -> Unit,
     onCreateRepo: (String, String, Boolean) -> Unit,
+    onOpenTargetPicker: () -> Unit,
     onAskAi: (String) -> Unit,
     onOpenExternalUrl: (String) -> Unit
 ) {
@@ -1130,12 +1134,82 @@ private fun GitHubDetailContent(
                     }
                 }
                 state.selectedGitHubRepo?.let { selected ->
+                    val activeBranch = state.selectedGitHubBranch.ifBlank {
+                        "dune/${selected.name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "changes" }}"
+                    }
+                    SoftPremiumCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 18.dp,
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AccountTree,
+                                contentDescription = null,
+                                tint = soft.inkPrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isArabic) "الفرع النشط: $activeBranch" else "Target branch: $activeBranch",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = fontFamily,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = soft.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isArabic) {
+                                        "الفرع ${selected.defaultBranch} محمي — يُرفع إلى فرع منفصل لتجنب التعارض"
+                                    } else {
+                                        "${selected.defaultBranch} is protected — pushes go to a separate branch"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = fontFamily),
+                                    color = soft.inkMuted
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SoftPremiumSecondaryButton(
+                                modifier = Modifier.weight(1f).testTag("github_change_target_button"),
+                                onClick = onOpenTargetPicker
+                            ) {
+                                Text(
+                                    text = if (isArabic) "تغيير المستودع/الفرع" else "Change target",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = fontFamily),
+                                    color = soft.secondaryInk
+                                )
+                            }
+                            state.lastGitHubCompareUrl?.takeIf { it.isNotBlank() }?.let { compareUrl ->
+                                SoftPremiumSecondaryButton(
+                                    modifier = Modifier.weight(1f).testTag("github_open_compare_button"),
+                                    onClick = { onOpenExternalUrl(compareUrl) }
+                                ) {
+                                    Text(
+                                        text = if (isArabic) "مراجعة PR" else "Compare / PR",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = fontFamily),
+                                        color = soft.secondaryInk
+                                    )
+                                }
+                            }
+                        }
+                    }
                     SoftPremiumPrimaryButton(
                         modifier = Modifier.fillMaxWidth().testTag("github_ask_ai_button"),
                         onClick = {
                             onAskAi(
-                                if (isArabic) "ساعدني في تطوير مشروع لمستودع GitHub: ${selected.fullName} (الفرع ${selected.defaultBranch})."
-                                else "Help me build and push features for my GitHub repository ${selected.fullName} (branch ${selected.defaultBranch})."
+                                if (isArabic) "ساعدني في تطوير مشروع لمستودع GitHub: ${selected.fullName} (على الفرع الآمن $activeBranch، دون تعديل ${selected.defaultBranch})."
+                                else "Help me build and push features for my GitHub repository ${selected.fullName} (on safe branch $activeBranch, keeping ${selected.defaultBranch} protected)."
                             )
                         }
                     ) {

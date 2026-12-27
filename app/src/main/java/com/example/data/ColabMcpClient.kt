@@ -199,6 +199,7 @@ class ColabMcpClient(
         preferredRuntimeId: String? = null
     ): ColabExecutionResult {
         require(code.isNotBlank()) { "Python code cannot be blank." }
+        require(code.length <= 64_000) { "Python code exceeds the 64,000 character limit." }
         val started = System.currentTimeMillis()
         ensureInitialized(accessToken)
         val tools = cachedTools.ifEmpty { fetchToolsInternal(accessToken) }

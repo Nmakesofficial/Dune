@@ -76,15 +76,12 @@ import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.appStringResource as stringResource
 
-private val VioletGlow = Color(0xFF7B57E5)
-private val GradientStart = Color(0xFFB178FF)
-private val GradientEnd = Color(0xFF765CF8)
 private val ConnectedEmerald = Color(0xFF22C55E)
 
 /**
- * Sleek bottom-sheet overlay for connecting apps with one-click Google OAuth right inside chat.
- * Features a floating trio of app tiles over a subtle ambient glow, a concise headline,
- * clean grouped one-tap Connect rows, and a prominent "+ Add connectors" CTA to open the full hub.
+ * Bottom pop-up connectors card styled directly with Dune's active theme tokens
+ * (Light, Dark, Pure Black, and Charcoal).
+ * Supports one-tap Connect & Disconnect right inside chat and reflects live AI prompt changes.
  */
 @Composable
 fun OnScreenConnectorsSheet(
@@ -92,6 +89,7 @@ fun OnScreenConnectorsSheet(
     isGoogleWorkspaceAuthorized: Boolean,
     isGoogleTaskAuthorized: Boolean,
     onConnectOneClick: (WorkspaceConnector) -> Unit,
+    onDisconnectOneClick: (WorkspaceConnector) -> Unit,
     onAddConnectors: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -102,17 +100,20 @@ fun OnScreenConnectorsSheet(
     val appDir = if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
     val uiFont = if (isRtl) CairoFontFamily else InterFontFamily
 
-    val sheetBg = if (isDark) Color(0xFF121118) else Color(0xFFFCFBFF)
-    val sheetBorder = if (isDark) Color.White.copy(alpha = 0.08f) else Color(0xFF1A1633).copy(alpha = 0.08f)
-    val cardBg = if (isDark) Color(0xFF191820) else Color(0xFFF3F2F8)
-    val rowDivider = if (isDark) Color.White.copy(alpha = 0.07f) else Color(0xFF1A1633).copy(alpha = 0.07f)
-    val tileDarkBg = if (isDark) Color(0xFF25242D) else Color(0xFFEEEBF6)
-    val closeBg = if (isDark) Color(0xFF26252E) else Color(0xFFEDEBF4)
-    val titleInk = if (isDark) Color(0xFFF7F6FB) else Color(0xFF141222)
-    val bodyInk = if (isDark) Color(0xFF9F9CB0) else Color(0xFF625E78)
-    val handleColor = if (isDark) Color.White.copy(alpha = 0.24f) else Color(0xFF1A1633).copy(alpha = 0.18f)
+    val sheetBg = colors.surface
+    val sheetTopTint = if (isDark) colors.surfaceHigh else colors.surfaceLow
+    val sheetBorder = colors.inputBorder.copy(alpha = if (isDark) 0.72f else 0.9f)
+    val cardBg = if (isDark) colors.surfaceHigh.copy(alpha = 0.72f) else colors.surfaceLow
+    val rowDivider = colors.dividerMid.copy(alpha = if (isDark) 0.75f else 0.85f)
+    val sideTileBg = if (isDark) colors.controlFill else colors.surface
+    val centerTileBg = if (isDark) colors.surfaceHigh else Color.White
+    val closeBg = colors.controlFill
+    val titleInk = colors.headingInk
+    val bodyInk = colors.muted
+    val handleColor = colors.muted.copy(alpha = 0.35f)
+    val ambientGlow = colors.accentSand
 
-    val sheetShape = RoundedCornerShape(32.dp)
+    val sheetShape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp, bottomStart = 28.dp, bottomEnd = 28.dp)
     val closeCd = stringResource(R.string.cd_close_connectors)
 
     val items = remember {
@@ -128,7 +129,7 @@ fun OnScreenConnectorsSheet(
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = if (isDark) 0.56f else 0.34f))
+                .background(Color.Black.copy(alpha = if (isDark) 0.56f else 0.32f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -142,22 +143,16 @@ fun OnScreenConnectorsSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 500.dp)
+                    .shadow(
+                        elevation = if (isDark) 20.dp else 14.dp,
+                        shape = sheetShape,
+                        ambientColor = Color.Black.copy(alpha = if (isDark) 0.5f else 0.16f),
+                        spotColor = Color.Black.copy(alpha = if (isDark) 0.5f else 0.16f)
+                    )
                     .clip(sheetShape)
                     .background(
                         Brush.verticalGradient(
-                            colors = if (isDark) {
-                                listOf(
-                                    Color(0xFF191426),
-                                    sheetBg,
-                                    Color(0xFF110F17)
-                                )
-                            } else {
-                                listOf(
-                                    Color(0xFFF5F1FF),
-                                    sheetBg,
-                                    Color(0xFFF8F7FC)
-                                )
-                            }
+                            colors = listOf(sheetTopTint, sheetBg, sheetBg)
                         )
                     )
                     .border(0.9.dp, sheetBorder, sheetShape)
@@ -168,34 +163,34 @@ fun OnScreenConnectorsSheet(
                     )
                     .testTag("on_screen_connectors_sheet")
             ) {
-                // Soft ambient radial glow & delicate orbital arc behind the floating icon trio
+                // Soft ambient dune radial glow & orbital arc behind the floating icon trio
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(250.dp)
+                        .height(235.dp)
                 ) {
                     val centerX = size.width / 2f
-                    val glowCenter = Offset(centerX, 118.dp.toPx())
+                    val glowCenter = Offset(centerX, 114.dp.toPx())
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                VioletGlow.copy(alpha = if (isDark) 0.30f else 0.16f),
-                                VioletGlow.copy(alpha = if (isDark) 0.08f else 0.04f),
+                                ambientGlow.copy(alpha = if (isDark) 0.18f else 0.22f),
+                                ambientGlow.copy(alpha = if (isDark) 0.05f else 0.06f),
                                 Color.Transparent
                             ),
                             center = glowCenter,
-                            radius = 165.dp.toPx()
+                            radius = 160.dp.toPx()
                         ),
-                        radius = 165.dp.toPx(),
+                        radius = 160.dp.toPx(),
                         center = glowCenter
                     )
                     drawArc(
-                        color = (if (isDark) Color.White else VioletGlow).copy(alpha = if (isDark) 0.09f else 0.14f),
+                        color = ambientGlow.copy(alpha = if (isDark) 0.14f else 0.24f),
                         startAngle = 205f,
                         sweepAngle = 130f,
                         useCenter = false,
-                        topLeft = Offset(centerX - 115.dp.toPx(), 42.dp.toPx()),
-                        size = Size(230.dp.toPx(), 155.dp.toPx()),
+                        topLeft = Offset(centerX - 112.dp.toPx(), 40.dp.toPx()),
+                        size = Size(224.dp.toPx(), 150.dp.toPx()),
                         style = Stroke(width = 1.dp.toPx())
                     )
                 }
@@ -205,7 +200,7 @@ fun OnScreenConnectorsSheet(
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp)
-                        .padding(top = 10.dp, bottom = 22.dp),
+                        .padding(top = 10.dp, bottom = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     // Drag handle pill
@@ -257,7 +252,7 @@ fun OnScreenConnectorsSheet(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(106.dp),
+                            .height(102.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(
@@ -265,61 +260,64 @@ fun OnScreenConnectorsSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             HeroIconTile(
-                                size = 68.dp,
+                                size = 66.dp,
                                 cornerRadius = 20.dp,
-                                background = tileDarkBg,
+                                background = sideTileBg,
                                 borderColor = sheetBorder,
+                                glowColor = ambientGlow,
                                 elevated = false
                             ) {
-                                DriveMulticolorEmblem(modifier = Modifier.size(38.dp))
+                                DriveMulticolorEmblem(modifier = Modifier.size(36.dp))
                             }
 
                             HeroIconTile(
-                                size = 90.dp,
-                                cornerRadius = 25.dp,
-                                background = Color.White,
-                                borderColor = if (isDark) Color.White.copy(alpha = 0.2f) else Color(0xFFE7E3F5),
+                                size = 86.dp,
+                                cornerRadius = 24.dp,
+                                background = centerTileBg,
+                                borderColor = ambientGlow.copy(alpha = if (isDark) 0.28f else 0.35f),
+                                glowColor = ambientGlow,
                                 elevated = true,
                                 modifier = Modifier.offset(y = (-6).dp)
                             ) {
-                                GmailMulticolorEmblem(modifier = Modifier.size(54.dp))
+                                GmailMulticolorEmblem(modifier = Modifier.size(50.dp))
                             }
 
                             HeroIconTile(
-                                size = 68.dp,
+                                size = 66.dp,
                                 cornerRadius = 20.dp,
-                                background = tileDarkBg,
+                                background = sideTileBg,
                                 borderColor = sheetBorder,
+                                glowColor = ambientGlow,
                                 elevated = false
                             ) {
-                                DocsMulticolorEmblem(modifier = Modifier.size(38.dp))
+                                DocsMulticolorEmblem(modifier = Modifier.size(36.dp))
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
 
                     Text(
                         text = stringResource(R.string.connectors_sheet_title),
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontFamily = uiFont,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 25.sp,
-                            lineHeight = 31.sp,
+                            fontSize = 24.sp,
+                            lineHeight = 30.sp,
                             textAlign = TextAlign.Center
                         ),
                         color = titleInk,
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     Text(
                         text = stringResource(R.string.connectors_sheet_subtitle),
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontFamily = uiFont,
-                            fontSize = 14.5.sp,
-                            lineHeight = 21.sp,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
                             textAlign = TextAlign.Center
                         ),
                         color = bodyInk,
@@ -327,9 +325,9 @@ fun OnScreenConnectorsSheet(
                         modifier = Modifier.padding(horizontal = 12.dp)
                     )
 
-                    Spacer(modifier = Modifier.height(22.dp))
+                    Spacer(modifier = Modifier.height(20.dp))
 
-                    // Clean grouped card with one-click OAuth rows
+                    // Clean grouped card with one-click Connect & Disconnect rows
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -357,34 +355,23 @@ fun OnScreenConnectorsSheet(
                                 connector = connector,
                                 isAuthorized = isAuthorized,
                                 isActiveInChat = isActiveInChat,
-                                isDark = isDark,
-                                titleInk = titleInk,
                                 fontFamily = uiFont,
-                                onClick = { onConnectOneClick(connector) }
+                                onConnect = { onConnectOneClick(connector) },
+                                onDisconnect = { onDisconnectOneClick(connector) }
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
 
-                    // Prominent gradient pill CTA to browse/add all connectors & custom MCP
+                    // Primary theme-matched pill CTA to browse/add all connectors & custom MCP
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
+                            .height(52.dp)
                             .minimumInteractiveComponentSize()
-                            .shadow(
-                                elevation = if (isDark) 12.dp else 6.dp,
-                                shape = CircleShape,
-                                ambientColor = GradientEnd.copy(alpha = 0.4f),
-                                spotColor = GradientEnd.copy(alpha = 0.4f)
-                            )
                             .clip(CircleShape)
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(GradientStart, GradientEnd)
-                                )
-                            )
+                            .background(colors.sendEnabledBg)
                             .clickable(role = Role.Button) {
                                 onDismiss()
                                 onAddConnectors()
@@ -399,17 +386,17 @@ fun OnScreenConnectorsSheet(
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
+                                tint = colors.sendEnabledInk,
+                                modifier = Modifier.size(20.dp)
                             )
                             Text(
                                 text = stringResource(R.string.connectors_add_more_cta),
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontFamily = uiFont,
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 16.sp
+                                    fontSize = 15.5.sp
                                 ),
-                                color = Color.White
+                                color = colors.sendEnabledInk
                             )
                         }
                     }
@@ -425,6 +412,7 @@ private fun HeroIconTile(
     cornerRadius: Dp,
     background: Color,
     borderColor: Color,
+    glowColor: Color,
     elevated: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
@@ -436,10 +424,10 @@ private fun HeroIconTile(
             .then(
                 if (elevated) {
                     Modifier.shadow(
-                        elevation = 18.dp,
+                        elevation = 16.dp,
                         shape = shape,
-                        ambientColor = VioletGlow.copy(alpha = 0.45f),
-                        spotColor = VioletGlow.copy(alpha = 0.45f)
+                        ambientColor = glowColor.copy(alpha = 0.35f),
+                        spotColor = glowColor.copy(alpha = 0.35f)
                     )
                 } else {
                     Modifier
@@ -459,12 +447,13 @@ private fun OneClickConnectorRow(
     connector: WorkspaceConnector,
     isAuthorized: Boolean,
     isActiveInChat: Boolean,
-    isDark: Boolean,
-    titleInk: Color,
     fontFamily: FontFamily,
-    onClick: () -> Unit
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit
 ) {
-    val isFullyConnected = isAuthorized && isActiveInChat
+    val colors = DuneTheme.colors
+    val isDark = colors.isDark
+    val isConnected = isActiveInChat
     val labelRes = when (connector) {
         WorkspaceConnector.GMAIL -> R.string.connector_gmail_name
         WorkspaceConnector.DRIVE -> R.string.connector_drive_name
@@ -472,36 +461,40 @@ private fun OneClickConnectorRow(
         WorkspaceConnector.SHEETS -> R.string.connectors_sheets_name
         else -> R.string.connectors_title
     }
-    val actionLabel = when {
-        isFullyConnected -> stringResource(R.string.connectors_action_connected)
-        isAuthorized -> stringResource(R.string.connectors_action_enable)
-        else -> stringResource(R.string.connectors_action_connect)
+    val actionLabel = if (isConnected) {
+        stringResource(R.string.connectors_action_disconnect)
+    } else if (isAuthorized) {
+        stringResource(R.string.connectors_action_connect)
+    } else {
+        stringResource(R.string.connectors_action_connect)
     }
+    val rowClick = if (isConnected) onDisconnect else onConnect
 
     val pillBg by animateColorAsState(
-        targetValue = when {
-            isFullyConnected -> ConnectedEmerald.copy(alpha = if (isDark) 0.18f else 0.14f)
-            isAuthorized -> if (isDark) Color(0xFF2B2A35) else Color(0xFFE7E5F0)
-            else -> if (isDark) Color(0xFF2F2848) else Color(0xFFEBE5FF)
+        targetValue = if (isConnected) {
+            colors.danger.copy(alpha = if (isDark) 0.16f else 0.11f)
+        } else {
+            colors.accentSand.copy(alpha = if (isDark) 0.22f else 0.28f)
         },
         animationSpec = tween(180),
         label = "connector_pill_bg"
     )
     val pillInk by animateColorAsState(
-        targetValue = when {
-            isFullyConnected -> if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
-            isAuthorized -> if (isDark) Color(0xFFDCD8EE) else Color(0xFF3E3858)
-            else -> if (isDark) Color(0xFFE7DFFF) else Color(0xFF5436C6)
+        targetValue = if (isConnected) {
+            colors.danger
+        } else {
+            if (isDark) colors.accentSand else colors.accentSandOn
         },
         animationSpec = tween(180),
         label = "connector_pill_ink"
     )
+    val statusColor = if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 62.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button, onClick = rowClick)
             .padding(horizontal = 16.dp, vertical = 10.dp)
             .testTag("sheet_connector_row_${connector.id}"),
         verticalAlignment = Alignment.CenterVertically,
@@ -521,57 +514,85 @@ private fun OneClickConnectorRow(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.size(28.dp)
                 )
-                else -> ConnectorCircleBadge(connector = connector, size = 28.dp, ringColor = Color.Transparent, ringWidth = 0.dp)
+                else -> ConnectorCircleBadge(
+                    connector = connector,
+                    size = 28.dp,
+                    ringColor = Color.Transparent,
+                    ringWidth = 0.dp
+                )
             }
         }
 
-        Text(
-            text = stringResource(labelRes),
-            style = MaterialTheme.typography.titleSmall.copy(
-                fontFamily = fontFamily,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 15.5.sp
-            ),
-            color = titleInk,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = stringResource(labelRes),
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontFamily = fontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp
+                ),
+                color = colors.headingInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (isConnected) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = statusColor,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.connectors_action_connected),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = fontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 11.5.sp
+                        ),
+                        color = statusColor,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
 
         Box(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
-                .heightIn(min = 34.dp)
+                .heightIn(min = 36.dp)
                 .clip(CircleShape)
                 .background(pillBg)
-                .clickable(role = Role.Button, onClick = onClick)
-                .padding(horizontal = 15.dp, vertical = 7.dp)
+                .border(
+                    width = 0.75.dp,
+                    color = if (isConnected) {
+                        colors.danger.copy(alpha = if (isDark) 0.30f else 0.22f)
+                    } else {
+                        colors.accentSand.copy(alpha = if (isDark) 0.35f else 0.45f)
+                    },
+                    shape = CircleShape
+                )
+                .clickable(role = Role.Button, onClick = rowClick)
+                .padding(horizontal = 14.dp, vertical = 7.dp)
                 .testTag("sheet_connector_pill_${connector.id}"),
             contentAlignment = Alignment.Center
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (isFullyConnected) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = null,
-                        tint = pillInk,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-                Text(
-                    text = actionLabel,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontFamily = fontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp
-                    ),
-                    color = pillInk,
-                    maxLines = 1
-                )
-            }
+            Text(
+                text = actionLabel,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontFamily = fontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.5.sp
+                ),
+                color = pillInk,
+                maxLines = 1
+            )
         }
     }
 }
@@ -589,7 +610,6 @@ private fun GmailMulticolorEmblem(modifier: Modifier = Modifier) {
         val midX = w * 0.50f
         val midY = h * 0.56f
 
-        // Left vertical blue bar
         drawLine(
             color = Color(0xFF4285F4),
             start = Offset(leftX, topY + stroke * 0.15f),
@@ -597,7 +617,6 @@ private fun GmailMulticolorEmblem(modifier: Modifier = Modifier) {
             strokeWidth = stroke,
             cap = StrokeCap.Round
         )
-        // Right vertical green bar
         drawLine(
             color = Color(0xFF34A853),
             start = Offset(rightX, topY + stroke * 0.15f),
@@ -605,7 +624,6 @@ private fun GmailMulticolorEmblem(modifier: Modifier = Modifier) {
             strokeWidth = stroke,
             cap = StrokeCap.Round
         )
-        // Top-right yellow accent diagonal
         drawLine(
             color = Color(0xFFFBBC05),
             start = Offset(rightX, topY),
@@ -613,7 +631,6 @@ private fun GmailMulticolorEmblem(modifier: Modifier = Modifier) {
             strokeWidth = stroke,
             cap = StrokeCap.Round
         )
-        // Classic red M chevron across the top
         val mPath = Path().apply {
             moveTo(leftX, topY)
             lineTo(midX, midY)
@@ -628,7 +645,6 @@ private fun GmailMulticolorEmblem(modifier: Modifier = Modifier) {
                 join = StrokeJoin.Round
             )
         )
-        // Small deep-red corner cap on top-left for authentic ribbon look
         drawLine(
             color = Color(0xFFC5221F),
             start = Offset(leftX, topY),

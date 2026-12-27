@@ -10,15 +10,25 @@ import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.FunctionDeclaration
+import com.google.firebase.ai.type.FunctionResponsePart
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingConfig
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -139,14 +149,16 @@ class GeminiAiService(
         modelName: String,
         thinking: ThinkingConfig,
         systemPrompt: String,
-        maxTokens: Int
+        maxTokens: Int,
+        tools: List<Tool>? = null
     ): GenerativeModel = Firebase.ai.generativeModel(
         modelName = modelName,
         generationConfig = generationConfig {
             maxOutputTokens = maxTokens
             thinkingConfig = thinking
         },
-        systemInstruction = content { text(systemPrompt) }
+        systemInstruction = content { text(systemPrompt) },
+        tools = tools
     )
 
     private fun buildJsonModel(
@@ -340,6 +352,104 @@ class GeminiAiService(
             }
             buffer.toString().trim()
         }
+    }
+
+    /**
+     * Runs a multi-turn chat with real Gemini function calling (used for live Colab MCP execution).
+     * Executes requested tools up to [maxToolRounds], feeds real outputs back as [FunctionResponsePart],
+     * and emits the final model reply via [onAccumulatedText].
+     */
+    suspend fun runChatWithTools(
+        systemPrompt: String,
+        history: List<Content>,
+        userContent: Content,
+        deepThinking: Boolean,
+        maxTokens: Int = 8192,
+        toolDeclarations: List<FunctionDeclaration>,
+        maxToolRounds: Int = 4,
+        onToolCall: suspend (name: String, args: JSONObject) -> String,
+        onAccumulatedText: ((String) -> Unit)? = null,
+        isRetry: Boolean = false
+    ): Pair<String, String> {
+        if (toolDeclarations.isEmpty()) {
+            return streamChatReply(
+                systemPrompt = systemPrompt,
+                history = history,
+                userContent = userContent,
+                deepThinking = deepThinking,
+                maxTokens = maxTokens,
+                onAccumulatedText = onAccumulatedText,
+                isRetry = isRetry
+            )
+        }
+        if (!isRetry) rateLimiter.acquireOrThrow(userKeyProvider())
+
+        val primaryName = if (deepThinking) MODEL_PRIMARY_TEXT else MODEL_FAST_TEXT
+        val primaryThinking = if (deepThinking) levelThinking(ThinkingLevel.MEDIUM) else levelThinking(ThinkingLevel.LOW)
+        val fallbackName = if (deepThinking) MODEL_FAST_TEXT else MODEL_PRIMARY_TEXT
+        val fallbackThinking = levelThinking(ThinkingLevel.LOW)
+        val toolList = listOf(Tool.functionDeclarations(toolDeclarations))
+
+        val primary = buildTextModel(primaryName, primaryThinking, systemPrompt, maxTokens, toolList)
+        val fallback = buildTextModel(fallbackName, fallbackThinking, systemPrompt, maxTokens, toolList)
+
+        return runWithFallback(
+            primary = primary,
+            primaryModelName = primaryName,
+            fallback = fallback,
+            fallbackModelName = fallbackName,
+            primaryTimeoutMs = LONG_BUILD_IDLE_TIMEOUT_MS,
+            fallbackTimeoutMs = FALLBACK_TIMEOUT_MS,
+            enforceWallClockTimeout = false
+        ) { model ->
+            val chat = model.startChat(history = history)
+            var response = chat.sendMessage(userContent)
+            var rounds = 0
+            while (response.functionCalls.isNotEmpty() && rounds < maxToolRounds) {
+                rounds++
+                val calls = response.functionCalls
+                val responseParts = calls.map { call ->
+                    val argsJson = jsonElementMapToOrgJson(call.args)
+                    val toolOutput = onToolCall(call.name, argsJson)
+                    FunctionResponsePart(
+                        name = call.name,
+                        response = JsonObject(mapOf("result" to JsonPrimitive(toolOutput)))
+                    )
+                }
+                response = chat.sendMessage(
+                    content(role = "function") {
+                        responseParts.forEach { part(it) }
+                    }
+                )
+            }
+            val finalText = response.text.orEmpty().trim()
+            if (finalText.isNotEmpty()) {
+                onAccumulatedText?.invoke(finalText)
+            }
+            finalText
+        }
+    }
+
+    private fun jsonElementMapToOrgJson(map: Map<String, JsonElement>): JSONObject {
+        val obj = JSONObject()
+        for ((k, v) in map) {
+            obj.put(k, jsonElementToOrgValue(v))
+        }
+        return obj
+    }
+
+    private fun jsonElementToOrgValue(el: JsonElement): Any = when (el) {
+        is JsonNull -> JSONObject.NULL
+        is JsonPrimitive -> when {
+            el.isString -> el.content
+            el.content.equals("true", ignoreCase = true) -> true
+            el.content.equals("false", ignoreCase = true) -> false
+            el.content.toLongOrNull() != null -> el.content.toLong()
+            el.content.toDoubleOrNull() != null -> el.content.toDouble()
+            else -> el.content
+        }
+        is JsonArray -> JSONArray().also { arr -> el.forEach { arr.put(jsonElementToOrgValue(it)) } }
+        is JsonObject -> jsonElementMapToOrgJson(el)
     }
 
     /**

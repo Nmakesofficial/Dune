@@ -215,6 +215,7 @@
     <string name="connectors_action_connect">ربط</string>
     <string name="connectors_action_connected">متصل</string>
     <string name="connectors_action_enable">تفعيل</string>
+    <string name="connectors_action_disconnect">فصل</string>
     <string name="connectors_add_more_cta">إضافة روابط</string>
     <string name="connectors_sheets_name">جداول Google</string>
     <string name="cd_close_connectors">إغلاق الروابط</string>

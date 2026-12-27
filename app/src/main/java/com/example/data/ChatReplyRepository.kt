@@ -60,6 +60,7 @@ interface ChatReplyRepository {
         connectedStorePlatform: String = "Shopify",
         connectedStoreUrl: String = "",
         websiteMcp: WebsiteMcpAgentContext? = null,
+        colabMcp: ColabMcpAgentContext? = null,
         history: List<ChatMessage>,
         onStreamDelta: ((String) -> Unit)? = null
     ): ReplyResult
@@ -88,6 +89,7 @@ class LocalPreviewReplyRepository(
         connectedStorePlatform: String,
         connectedStoreUrl: String,
         websiteMcp: WebsiteMcpAgentContext?,
+        colabMcp: ColabMcpAgentContext?,
         history: List<ChatMessage>,
         onStreamDelta: ((String) -> Unit)?
     ): ReplyResult {

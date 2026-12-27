@@ -86,6 +86,8 @@ fun DuneMessageItem(
     isPlayingPaper: Boolean,
     playingParagraphIndex: Int,
     isStreaming: Boolean = false,
+    activeConnectorIds: Set<String> = emptySet(),
+    onConnectorAction: (id: String, connect: Boolean) -> Unit = { _, _ -> },
     isRefreshingMarket: Boolean = false,
     wishlistIds: Set<String> = emptySet(),
     onCopyClick: (String) -> Unit,
@@ -131,6 +133,8 @@ fun DuneMessageItem(
             isPlayingPaper = isPlayingPaper,
             playingParagraphIndex = playingParagraphIndex,
             isStreaming = isStreaming,
+            activeConnectorIds = activeConnectorIds,
+            onConnectorAction = onConnectorAction,
             isRefreshingMarket = isRefreshingMarket,
             wishlistIds = wishlistIds,
             onCopyClick = onCopyClick,
@@ -376,6 +380,8 @@ private fun UserMessageBubble(
 
 @Composable
 private fun AssistantEditorialReply(
+    activeConnectorIds: Set<String>,
+    onConnectorAction: (String, Boolean) -> Unit,
     message: ChatMessage,
     isSpeaking: Boolean,
     isPlayingPaper: Boolean,
@@ -751,13 +757,29 @@ private fun AssistantEditorialReply(
                                 }
                             }
                             if (message.text.isNotBlank()) {
+                                val marker = Regex("\\[\\[(connect|disconnect):([a-z_]+)]]")
                                 RichMarkdownText(
-                                    markdown = message.text,
+                                    markdown = message.text.replace(marker, "").trim(),
                                     onCopyCode = onCopyCode,
                                     isStreaming = isStreaming && message.liveEditingStep == null
                                 )
+                                marker.findAll(message.text).map { it.groupValues[2] }.distinct().forEach { id ->
+                                    val linked = id in activeConnectorIds
+                                    val name = id.removeSuffix("_mcp").replace('_', ' ').replaceFirstChar { it.uppercase() }
+                                    androidx.compose.material3.FilledTonalButton(
+                                        onClick = { onConnectorAction(id, !linked) },
+                                        modifier = Modifier.padding(top = 8.dp)
+                                    ) {
+                                        androidx.compose.material3.Text(
+                                            if (isArabic) (if (linked) "فك ربط $name" else "ربط $name")
+                                            else (if (linked) "Disconnect $name" else "Connect $name")
+                                        )
+                                    }
+                                }
                             }
                         }
+
+                        if (!isStreaming) BrandStrip(message)
 
                         val attachedDevProject = message.devProject
                         if (!isStreaming && attachedDevProject != null) {

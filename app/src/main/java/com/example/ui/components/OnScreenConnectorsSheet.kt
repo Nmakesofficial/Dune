@@ -473,7 +473,7 @@ private fun OneClickConnectorRow(
         else -> R.string.connectors_title
     }
     val actionLabel = when {
-        isFullyConnected -> stringResource(R.string.connectors_action_connected)
+        isFullyConnected -> stringResource(R.string.connectors_action_disconnect)
         isAuthorized -> stringResource(R.string.connectors_action_enable)
         else -> stringResource(R.string.connectors_action_connect)
     }
@@ -675,36 +675,5 @@ private fun DriveMulticolorEmblem(modifier: Modifier = Modifier) {
 
 @Composable
 private fun DocsMulticolorEmblem(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        drawRoundRect(
-            color = Color(0xFF4285F4),
-            topLeft = Offset(w * 0.15f, h * 0.07f),
-            size = Size(w * 0.70f, h * 0.86f),
-            cornerRadius = CornerRadius(w * 0.14f, w * 0.14f)
-        )
-        val lineStroke = (w * 0.085f).coerceAtLeast(1.8f)
-        drawLine(
-            color = Color.White,
-            start = Offset(w * 0.30f, h * 0.34f),
-            end = Offset(w * 0.70f, h * 0.34f),
-            strokeWidth = lineStroke,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = Color.White,
-            start = Offset(w * 0.30f, h * 0.52f),
-            end = Offset(w * 0.70f, h * 0.52f),
-            strokeWidth = lineStroke,
-            cap = StrokeCap.Round
-        )
-        drawLine(
-            color = Color.White,
-            start = Offset(w * 0.30f, h * 0.70f),
-            end = Offset(w * 0.56f, h * 0.70f),
-            strokeWidth = lineStroke,
-            cap = StrokeCap.Round
-        )
-    }
+    Image(painterResource(R.drawable.ic_svg_google_docs), contentDescription = null, modifier = modifier)
 }

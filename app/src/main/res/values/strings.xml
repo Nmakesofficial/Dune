@@ -281,4 +281,5 @@
     <string name="login_card_connectors_sub">GitHub • Firebase • Maps</string>
     <string name="login_card_think_title">Deep thinking</string>
     <string name="login_card_think_sub">Clear steps • EN &amp; AR</string>
+    <string name="connectors_action_disconnect">Disconnect</string>
 </resources>

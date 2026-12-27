@@ -618,6 +618,22 @@ fun DuneChatScreen(
         }
     }
 
+    var cameraUri by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        if (saved) cameraUri?.let { viewModel.onImagesSelected(listOf(it)) }
+    }
+    val takePhoto: () -> Unit = {
+        runCatching {
+            val dir = java.io.File(appContext.cacheDir, "camera").apply { mkdirs() }
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                appContext, "${appContext.packageName}.camera",
+                java.io.File(dir, "photo_${System.currentTimeMillis()}.jpg")
+            )
+            cameraUri = uri.toString()
+            cameraLauncher.launch(uri)
+        }.onFailure { viewModel.showStatusBanner(if (isArabicUi) "تعذر فتح الكاميرا" else "Could not open the camera") }
+    }
+
     // Zero-permission Android SAF multi-file picker (ZIP, PDF, TXT, Markdown, code, docs)
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -1036,6 +1052,16 @@ fun DuneChatScreen(
                                     ) { message ->
                                         DuneMessageItem(
                                             message = message,
+                                            activeConnectorIds = uiState.activeConnectorIds,
+                                            onConnectorAction = { id, connect ->
+                                                val c = com.example.model.WorkspaceConnector.entries.firstOrNull { it.id == id }
+                                                when {
+                                                    !connect -> viewModel.toggleConnector(id)
+                                                    c == null -> Unit
+                                                    id in setOf("github", "firebase", "website_mcp") -> viewModel.openConnectorsHub(null)
+                                                    else -> viewModel.connectOneClickConnector(c)
+                                                }
+                                            },
                                             isStreaming = uiState.streamingMessageId == message.id,
                                             isSpeaking = uiState.speakingMessageId == message.id,
                                             isPlayingPaper = uiState.playingPaperMessageId == message.id,
@@ -1295,7 +1321,7 @@ fun DuneChatScreen(
                         onConnectGoogleWorkspace = viewModel::connectGoogleWorkspace,
                         onManageConnectors = {
                             focusManager.clearFocus()
-                            viewModel.openConnectorsHub(null)
+                            viewModel.openConnectorsPopover()
                         },
                         onDismissConnectorsPopover = viewModel::dismissConnectorsPopover,
                         onMenuClick = {
@@ -1369,6 +1395,7 @@ fun DuneChatScreen(
                             speechAssistant.cancelListening()
                             viewModel.setInlineDictating(false)
                         },
+                        onTakePhoto = takePhoto,
                         onPickPhotosAndVideos = {
                             focusManager.clearFocus()
                             photoPickerLauncher.launch(

@@ -47,6 +47,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
+    override fun onResume() {
+        super.onResume()
+        androidx.lifecycle.ViewModelProvider(this)[ChatViewModel::class.java].expireDraftIfNeeded()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashlyticsReporter.configure(this)

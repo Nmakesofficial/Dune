@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
@@ -167,7 +168,7 @@ fun ConnectorCircleBadge(
             }
             WorkspaceConnector.MAPS -> {
                 Image(
-                    painter = painterResource(R.drawable.ic_connector_maps),
+                    painter = painterResource(R.drawable.ic_svg_google_maps),
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
@@ -244,35 +245,12 @@ fun ConnectorCircleBadge(
                 }
             }
             WorkspaceConnector.GITHUB -> {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(size * 0.24f)
-                ) {
-                    val w = this.size.width
-                    val h = this.size.height
-                    val stroke = Stroke(
-                        width = (w * 0.14f).coerceAtLeast(1.5f),
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    )
-                    // Minimal crisp git-branch emblem
-                    drawLine(
-                        color = Color.White,
-                        start = Offset(w * 0.30f, h * 0.28f),
-                        end = Offset(w * 0.30f, h * 0.72f),
-                        strokeWidth = stroke.width,
-                        cap = StrokeCap.Round
-                    )
-                    val curve = Path().apply {
-                        moveTo(w * 0.70f, h * 0.30f)
-                        cubicTo(w * 0.70f, h * 0.58f, w * 0.30f, h * 0.48f, w * 0.30f, h * 0.72f)
-                    }
-                    drawPath(curve, color = Color.White, style = stroke)
-                    drawCircle(Color.White, radius = w * 0.13f, center = Offset(w * 0.30f, h * 0.22f))
-                    drawCircle(Color.White, radius = w * 0.13f, center = Offset(w * 0.70f, h * 0.24f))
-                    drawCircle(Color.White, radius = w * 0.13f, center = Offset(w * 0.30f, h * 0.78f))
-                }
+                androidx.compose.material3.Icon(
+                    painter = painterResource(R.drawable.ic_svg_github),
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.fillMaxSize().padding(size * 0.18f)
+                )
             }
             WorkspaceConnector.GMAIL -> {
                 Canvas(
@@ -303,42 +281,11 @@ fun ConnectorCircleBadge(
                 }
             }
             WorkspaceConnector.DOCS -> {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(size * 0.22f)
-                ) {
-                    val w = this.size.width
-                    val h = this.size.height
-                    drawRoundRect(
-                        color = Color(0xFF4285F4),
-                        topLeft = Offset(w * 0.14f, h * 0.06f),
-                        size = Size(w * 0.72f, h * 0.88f),
-                        cornerRadius = CornerRadius(w * 0.14f, w * 0.14f)
-                    )
-                    val lineStroke = (w * 0.085f).coerceAtLeast(1.4f)
-                    drawLine(
-                        color = Color.White,
-                        start = Offset(w * 0.30f, h * 0.34f),
-                        end = Offset(w * 0.70f, h * 0.34f),
-                        strokeWidth = lineStroke,
-                        cap = StrokeCap.Round
-                    )
-                    drawLine(
-                        color = Color.White,
-                        start = Offset(w * 0.30f, h * 0.52f),
-                        end = Offset(w * 0.70f, h * 0.52f),
-                        strokeWidth = lineStroke,
-                        cap = StrokeCap.Round
-                    )
-                    drawLine(
-                        color = Color.White,
-                        start = Offset(w * 0.30f, h * 0.70f),
-                        end = Offset(w * 0.56f, h * 0.70f),
-                        strokeWidth = lineStroke,
-                        cap = StrokeCap.Round
-                    )
-                }
+                androidx.compose.foundation.Image(
+                    painter = androidx.compose.ui.res.painterResource(com.example.R.drawable.ic_svg_google_docs),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize().padding(size * 0.18f)
+                )
             }
             WorkspaceConnector.WEBSITE_MCP -> {
                 Canvas(
@@ -619,6 +566,7 @@ fun ComposerControlsPopup(
     onConnectGoogleWorkspace: () -> Unit = {},
     onManageConnectors: () -> Unit = {},
     onDismiss: () -> Unit,
+    onTakePhoto: () -> Unit = {},
     onPickPhotosAndVideos: () -> Unit,
     onPickFiles: () -> Unit,
     onToggleAgentMode: () -> Unit,
@@ -629,167 +577,70 @@ fun ComposerControlsPopup(
 ) {
     val soft = rememberSoftPremiumTokens()
     val colors = DuneTheme.colors
-    val density = LocalDensity.current
     val isRtl = LocalAppLanguage.current.isRtl
-    val appDir = if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
     val uiFont = if (isRtl) CairoFontFamily else InterFontFamily
-    val yOffsetPx = with(density) { (-54).dp.roundToPx() }
-    val cardBg = soft.cardSurface
-    val borderColor = soft.hairline
-    val activeRowBg = soft.subtleFill
 
-    Popup(
-        alignment = Alignment.BottomStart,
-        offset = IntOffset(0, yOffsetPx),
+    androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true)
+        containerColor = soft.cardSurface,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
     ) {
-        CompositionLocalProvider(LocalLayoutDirection provides appDir) {
-        Column(
-            modifier = Modifier
-                .width(264.dp)
-                .softPremiumSurface(
-                    tokens = soft,
-                    cornerRadius = 24.dp,
-                    backgroundColor = cardBg,
-                    elevation = soft.popupShadow,
-                    borderColor = borderColor
-                )
-                .padding(horizontal = 10.dp, vertical = 10.dp)
-                .testTag("composer_controls_popup"),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        CompositionLocalProvider(LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp)
+                    .testTag("composer_controls_popup"),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                ComposerQuickCard(
-                    label = stringResource(R.string.composer_photos_videos),
-                    fontFamily = uiFont,
-                    tag = "menu_item_photos_videos",
-                    leadingIcon = { tint ->
-                        Icon(
-                            imageVector = Icons.Outlined.PhotoLibrary,
-                            contentDescription = null,
-                            tint = tint,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    },
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        onDismiss()
-                        onPickPhotosAndVideos()
-                    }
-                )
-                ComposerQuickCard(
-                    label = stringResource(R.string.composer_files),
-                    fontFamily = uiFont,
-                    tag = "menu_item_files",
-                    leadingIcon = { tint ->
-                        PaperclipAttachIcon(tint = tint, modifier = Modifier.size(21.dp))
-                    },
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        onDismiss()
-                        onPickFiles()
-                    }
-                )
-            }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ComposerQuickCard(if (isRtl) "الصور" else "Photos", uiFont, "menu_item_photos_videos",
+                        { Icon(androidx.compose.ui.res.painterResource(com.example.R.drawable.ic_svg_picture), null, tint = it, modifier = Modifier.size(22.dp)) }, Modifier.weight(1f)
+                    ) { onDismiss(); onPickPhotosAndVideos() }
+                    ComposerQuickCard(if (isRtl) "الكاميرا" else "Camera", uiFont, "menu_item_camera",
+                        { Icon(Icons.Outlined.PhotoCamera, null, tint = it) }, Modifier.weight(1f)
+                    ) { onDismiss(); onTakePhoto() }
+                    ComposerQuickCard(if (isRtl) "الملفات" else "Files", uiFont, "menu_item_files",
+                        { PaperclipAttachIcon(tint = it, modifier = Modifier.size(22.dp)) }, Modifier.weight(1f)
+                    ) { onDismiss(); onPickFiles() }
+                }
 
-            val connectedCount = activeConnectorIds.size
-            ComposerWideCard(
-                label = stringResource(R.string.composer_use_connectors),
-                fontFamily = uiFont,
-                isActive = false,
-                tag = "menu_item_use_connectors",
-                leadingIcon = { tint ->
-                    ThinConnectorsIcon(tint = tint, modifier = Modifier.size(19.dp))
-                },
-                trailing = {
+                @Composable
+                fun item(ar: String, en: String, subAr: String, subEn: String, active: Boolean, tag: String,
+                         icon: @Composable (Color) -> Unit, action: () -> Unit) {
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (active) soft.subtleFill else Color.Transparent)
+                            .clickable(role = Role.Button) { onDismiss(); action() }
+                            .padding(horizontal = 12.dp, vertical = 14.dp)
+                            .testTag(tag),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
                     ) {
-                        if (connectedCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(OnlineGreenDot.copy(alpha = 0.16f))
-                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "$connectedCount",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = InterFontFamily,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 11.sp
-                                    ),
-                                    color = OnlineGreenDot
-                                )
-                            }
+                        icon(colors.primaryInk)
+                        Column {
+                            Text(if (isRtl) ar else en, fontFamily = uiFont, fontSize = 16.sp, color = colors.primaryInk)
+                            Text(if (isRtl) subAr else subEn, fontFamily = uiFont, fontSize = 13.sp, color = colors.muted)
                         }
-                        ThinChevronEndIcon(
-                            tint = colors.muted,
-                            modifier = Modifier.size(14.dp)
-                        )
                     }
-                },
-                onClick = {
-                    onDismiss()
-                    onManageConnectors()
                 }
-            )
 
-            ComposerWideCard(
-                label = stringResource(R.string.composer_agent_mode),
-                fontFamily = uiFont,
-                isActive = isAgentModeEnabled,
-                tag = "menu_item_agent_mode",
-                leadingIcon = { tint ->
-                    ThinAgentModeIcon(tint = tint, modifier = Modifier.size(19.dp))
-                },
-                onClick = {
-                    onToggleAgentMode()
-                    onDismiss()
-                }
-            )
-
-            HorizontalDivider(
-                color = borderColor.copy(alpha = 0.85f),
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                ComposerMenuActionRow(
-                    label = stringResource(R.string.composer_create_image),
-                    fontFamily = uiFont,
-                    isActive = isCreateImageMode,
-                    activeBg = activeRowBg,
-                    tag = "menu_item_create_image",
-                    leadingIcon = { tint ->
-                        ThinCreateImageIcon(tint = tint, modifier = Modifier.size(19.dp))
-                    },
-                    onClick = {
-                        onToggleCreateImage()
-                        onDismiss()
-                    }
-                )
-
-                ComposerMenuActionRow(
-                    label = stringResource(R.string.composer_ai_task),
-                    fontFamily = uiFont,
-                    isActive = false,
-                    activeBg = activeRowBg,
-                    tag = "menu_item_ai_task",
-                    leadingIcon = { tint ->
-                        BreadIcon(tint = tint, modifier = Modifier.size(19.dp))
-                    },
-                    onClick = {
-                        onDismiss()
-                        onOpenAiTask()
-                    }
-                )
+                item("إنشاء الصور", "Create images", "إنشاء صور من وصفك", "Generate images from a prompt",
+                    isCreateImageMode, "menu_item_create_image",
+                    { ThinCreateImageIcon(tint = it, modifier = Modifier.size(22.dp)) }, onToggleCreateImage)
+                item("وضع الوكيل", "Agent mode", "بناء مشاريع كاملة بملف ZIP", "Build full projects as ZIP",
+                    isAgentModeEnabled, "menu_item_agent_mode",
+                    { ThinAgentModeIcon(tint = it, modifier = Modifier.size(22.dp)) }, onToggleAgentMode)
+                item("الموصلات", "Connectors", "ربط التطبيقات أو فك ربطها (${activeConnectorIds.size})",
+                    "Link or unlink apps (${activeConnectorIds.size})", false, "menu_item_use_connectors",
+                    { ThinConnectorsIcon(tint = it, modifier = Modifier.size(22.dp)) }, onManageConnectors)
+                item("مهمة AI", "AI task", "تنفيذ المهام في تطبيقاتك", "Run tasks in your apps",
+                    false, "menu_item_ai_task",
+                    { BreadIcon(tint = it, modifier = Modifier.size(22.dp)) }, onOpenAiTask)
             }
         }
         }

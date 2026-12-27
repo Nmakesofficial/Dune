@@ -126,6 +126,19 @@ class GeminiChatReplyRepository(
             )
         }
 
+        ConnectorIntent.parse(userText)?.let { (connect, id) ->
+            val marker = if (connect) "[[connect:$id]]" else "[[disconnect:$id]]"
+            val lead = if (isArabic) "اضغط الزر لإتمام العملية:" else "Tap the button to finish:"
+            return ReplyResult(
+                title = if (isArabic) "الموصلات" else "Connectors",
+                text = "$lead\n$marker",
+                isPreviewPlaceholder = false,
+                isArabic = isArabic,
+                detectedLanguages = detectedLangs,
+                replyMode = ReplyMode.CHAT
+            )
+        }
+
         // 3) Resolve rich display mode seamlessly
         val previousDevProject = history.lastOrNull { it.devProject != null }?.devProject
         var needsWeb = false
@@ -253,41 +266,47 @@ class GeminiChatReplyRepository(
                 val existingContext = if (!startFresh && previousDevProject != null) {
                     buildString {
                         appendLine("Existing project: ${previousDevProject.projectName} (${previousDevProject.stackLabel})")
-                        previousDevProject.files.take(6).forEach { f ->
+                        appendLine("All files: " + previousDevProject.files.joinToString { it.path })
+                        previousDevProject.files.take(20).forEach { f ->
                             appendLine("--- ${f.path} (${f.language}) ---")
-                            appendLine(f.content.take(2500))
+                            appendLine(f.content.take(5000))
                         }
                         appendLine("\nApply the user's change request cleanly and return complete updated files in the SAME stack (${previousDevProject.stackLabel}).")
                     }
                 } else ""
-                val websiteMcpHint = if (
-                    activeConnectors.any { it.contains("Website MCP", ignoreCase = true) } ||
-                    (userText.contains("mcp", ignoreCase = true) && (userText.contains("website", ignoreCase = true) || userText.contains("site", ignoreCase = true) || userText.contains("موقع", ignoreCase = true)))
-                ) {
-                    " WEBSITE + MCP REQUIREMENT: Include a built-in Streamable HTTP MCP endpoint (`/mcp`) in a Cloudflare Worker (`src/worker.js` + `wrangler.toml`) alongside the static site (`public/index.html`, `public/styles.css`, `public/app.js`). Protect `/mcp` with constant-time SHA-256 Bearer token verification (`env.MCP_AUTH_TOKEN`), expose tools to read and update site content (`get_site_content`, `update_hero`, `upsert_section`, `delete_section`, `create_page`, `list_pages`), escape HTML and render user content safely via `textContent` (never `innerHTML`), and include clear deploy steps in `README.md` so the user can connect it inside Dune's AI Task Hub."
-                } else {
-                    ""
-                }
+                val websiteMcpHint = if (userText.contains("mcp", ignoreCase = true)) DuneMcpContract.RULES else ""
                 val stackRule = when {
-                    websiteMcpHint.isNotEmpty() -> websiteMcpHint
                     requestedStack != null -> " STRICT STACK FIDELITY: The user explicitly requested **${requestedStack.first}**. ${requestedStack.second} Do NOT substitute plain standalone HTML/CSS/JS when a different framework or language was requested. Put the main source entry file FIRST in the `files` array."
                     activeConnectors.any { it.contains("Colab", ignoreCase = true) } -> " Prefer Python (main.py + optional requirements.txt) structured cleanly so it runs directly on Google Colab MCP and converts cleanly into a Google Drive .ipynb notebook."
                     else -> " Match the exact programming language and framework implied by the user's request (React, Python, C++, Rust, Go, Kotlin, Swift, HTML/CSS/JS, etc.) with idiomatic project files, and put the primary entry source file FIRST in `files`."
                 }
-                val prompt = buildMultimodalPrompt(
-                    instruction = "$existingContext\nUser coding request: $userText\nWrite complete, clean, idiomatic, runnable project files.$stackRule Summarize clearly in ${if (isArabic) "Arabic" else "English"}.",
-                    bitmaps = bitmaps,
-                    fileSnippets = fileSnippets,
-                    videos = videos
-                )
-                val json = ai.generateStructuredJson(
-                    systemPrompt = "$systemBase ROLE: senior polyglot software engineer. You ALWAYS build in the exact language and framework requested by the user (React/TSX, Next.js, Vue, Python, C++, C, Rust, Go, Kotlin, Java, Swift, Flutter, C#, SQL, etc.) and NEVER silently fall back to plain HTML. Always order `files` with the main source entry file first.",
-                    promptContent = prompt,
+                suspend fun generate(extra: String): String = ai.generateStructuredJson(
+                    systemPrompt = "$systemBase ROLE: senior polyglot software engineer. You ALWAYS build in the exact language and framework requested by the user and NEVER silently fall back to plain HTML. Order `files` with the main entry file first." + ProjectThinking.LAYERS,
+                    promptContent = buildMultimodalPrompt(
+                        instruction = "$existingContext\nUser coding request: $userText\nWrite complete, runnable project files.$stackRule Summarize in ${if (isArabic) "Arabic" else "English"}$websiteMcpHint.$extra",
+                        bitmaps = bitmaps,
+                        fileSnippets = fileSnippets,
+                        videos = videos
+                    ),
                     schema = GeminiSchemas.devAgentSchema,
-                    maxTokens = 16384,
-                    thinkingLevel = if (isThinkingEnabled) ThinkingLevel.MEDIUM else ThinkingLevel.LOW,
-                    primaryTimeoutMs = 150_000L
+                    maxTokens = 65536,
+                    thinkingLevel = ThinkingLevel.HIGH,
+                    primaryTimeoutMs = 300_000L,
+                    onPartial = { onStreamDelta?.invoke(LiveBuildProgress.render(it, isArabic)) }
                 )
+                onStreamDelta?.invoke(LiveBuildProgress.render("", isArabic))
+                val json = if (startFresh) {
+                    generate("")
+                } else {
+                    // Edits: keep every old file the model did not rewrite.
+                    val result = org.json.JSONObject(generate("\nReturn only the new or changed files."))
+                    val merged = result.optJSONArray("files") ?: org.json.JSONArray()
+                    val changed = (0 until merged.length()).mapNotNull { merged.optJSONObject(it)?.optString("path") }.toSet()
+                    previousDevProject?.files.orEmpty().filter { it.path !in changed }.forEach {
+                        merged.put(org.json.JSONObject().put("path", it.path).put("language", it.language).put("content", it.content))
+                    }
+                    result.put("files", merged).toString()
+                }
                 val (project, files) = GeminiSchemas.parseDevAgentProject(json, userText, isArabic)
                 val realSteps = buildList {
                     if (isArabic) {

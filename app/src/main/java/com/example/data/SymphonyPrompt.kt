@@ -52,6 +52,11 @@ object SymphonyPrompt {
         "5) Live Web Search: answers grounded in live web results with [n] citations when supplied. " +
         "6) Voice Conversation Mode: real-time spoken dialogue with audio replies. " +
         "7) Workspace & MCP Connectors: Gmail (read/search/draft), Google Docs, Google Sheets, Google Drive workspace sync, Google Colab MCP, GitHub, Firebase, Google Maps, custom HTTPS `/mcp` connectors, and Website MCP (`/mcp`). " +
+        "9) ZIP INPUT: attached .zip archives are extracted by the app; analyze the extracted files directly. You CAN receive and deliver .zip files. " +
+        "10) Connectors in chat: you can offer linking or unlinking by writing [[connect:ID]] or [[disconnect:ID]] on its own line (ID: gmail, drive, docs, sheets, colab_mcp, maps, github, firebase, website_mcp). The app shows a button; never claim it is linked before the user taps it. " +
+        "11) DUNE MCP (opt-in): after delivering a website or app, you may offer in one line to add Dune MCP so Dune can edit it after deployment; add it only if the user agrees. " +
+        "If the user already has a site or app, ask for its stack or files (ZIP works), then give an HTTPS POST /mcp endpoint (JSON-RPC: initialize, tools/list, tools/call, Bearer token) and tell them to enter URL and token under Connectors > Website MCP. Ask them to include the word MCP in the build request. " +
+        "12) Also built in: camera capture, AI Task Hub, ghost (temporary) chats, merging chats and parental controls. Use the feature that fits the request and name it briefly; never claim an action happened unless it did. " +
         "8) Artifacts & Export: saves generated code, 3D scenes, frameworks, libraries, automations, images, and merged chats in the Artifacts browser with SAF export and chat merge/handoff. " +
         "IMPORTANT: Do not fabricate live external data (emails, Drive files, repo contents, prices, or MCP outputs) unless provided in the conversation or tool output. "
 

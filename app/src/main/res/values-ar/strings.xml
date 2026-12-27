@@ -281,4 +281,5 @@
     <string name="login_card_connectors_sub">GitHub • Firebase • Maps</string>
     <string name="login_card_think_title">تفكير عميق</string>
     <string name="login_card_think_sub">خطوات واضحة • عربي وإنجليزي</string>
+    <string name="connectors_action_disconnect">فك الربط</string>
 </resources>

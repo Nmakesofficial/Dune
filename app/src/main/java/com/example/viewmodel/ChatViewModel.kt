@@ -254,8 +254,43 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         verseSeed = verseSeed + 1
     )
 
+    private val drafts = com.example.data.DraftStore(application)
+
+    /** Saves the composer text for the open conversation and restores it when that conversation reopens. */
+    private fun startDraftAutosave() {
+        viewModelScope.launch {
+            var first = true
+            var lastId: String? = null
+            uiState.map { Triple(it.activeSessionId, it.inputText, it.isGhostMode) }
+                .distinctUntilChanged()
+                .collect { (id, text, ghost) ->
+                    when {
+                        ghost -> Unit
+                        first || id != lastId -> {
+                            // An unsent new chat is only restored on app launch, never into a later new chat.
+                            if (!first) drafts.save(null, "")
+                            val saved = drafts.load(id)
+                            first = false
+                            lastId = id
+                            _uiState.update { it.copy(inputText = saved) }
+                        }
+                        else -> drafts.save(id, text)
+                    }
+                }
+        }
+    }
+
+    /** Clears an expired draft that is still on screen after the app was in the background. */
+    fun expireDraftIfNeeded() {
+        val state = _uiState.value
+        if (!state.isGhostMode && state.inputText.isNotBlank() && drafts.load(state.activeSessionId).isEmpty()) {
+            _uiState.update { it.copy(inputText = "") }
+        }
+    }
+
     init {
         startHistoryAutosave()
+        startDraftAutosave()
         viewModelScope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
                 AppAnalytics.setConsent(prefs.analyticsConsent)
@@ -3763,6 +3798,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun signOut() {
+        drafts.clear()
         replyJob?.cancel()
         pendingWorkspaceAction = null
         pendingTaskWorkspaceAction = null
@@ -3794,6 +3830,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun completeAccountDeletionReset() {
+        drafts.clear()
         replyJob?.cancel()
         historyLoadJob?.cancel()
         pendingWorkspaceAction = null

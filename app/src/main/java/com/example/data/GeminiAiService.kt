@@ -386,7 +386,8 @@ class GeminiAiService(
         maxTokens: Int = 4096,
         preferFastOnly: Boolean = false,
         thinkingLevel: ThinkingLevel = ThinkingLevel.LOW,
-        primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS
+        primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS,
+        onPartial: ((String) -> Unit)? = null
     ): String {
         rateLimiter.acquireOrThrow(userKeyProvider())
         val fast = buildJsonModel(MODEL_FAST_TEXT, levelThinking(ThinkingLevel.MINIMAL), systemPrompt, schema, maxTokens)
@@ -403,12 +404,17 @@ class GeminiAiService(
                 enforceWallClockTimeout = false
             ) { model ->
                 val buffer = StringBuilder()
+                var lastUi = 0L
                 collectWithIdleWatchdog(
                     flow = model.generateContentStream(promptContent),
                     idleTimeoutMs = if (model === fast) FAST_TIMEOUT_MS else PRIMARY_TIMEOUT_MS,
                     maxTotalMs = MAX_STREAM_TOTAL_MS
                 ) { chunk ->
                     buffer.append(chunk.text.orEmpty())
+                    if (onPartial != null && System.currentTimeMillis() - lastUi > 350L) {
+                        lastUi = System.currentTimeMillis()
+                        onPartial(buffer.toString())
+                    }
                 }
                 buffer.toString().trim()
             }
@@ -423,12 +429,17 @@ class GeminiAiService(
                 enforceWallClockTimeout = false
             ) { model ->
                 val buffer = StringBuilder()
+                var lastUi = 0L
                 collectWithIdleWatchdog(
                     flow = model.generateContentStream(promptContent),
                     idleTimeoutMs = if (model === primary) primaryTimeoutMs else FALLBACK_TIMEOUT_MS,
                     maxTotalMs = MAX_STREAM_TOTAL_MS
                 ) { chunk ->
                     buffer.append(chunk.text.orEmpty())
+                    if (onPartial != null && System.currentTimeMillis() - lastUi > 350L) {
+                        lastUi = System.currentTimeMillis()
+                        onPartial(buffer.toString())
+                    }
                 }
                 buffer.toString().trim()
             }
@@ -582,7 +593,14 @@ class GeminiAiService(
                     file.mimeType.contains("json") ||
                     file.mimeType.contains("xml") ||
                     ext in setOf("txt", "md", "csv", "json", "xml", "kt", "java", "py", "js", "ts", "html", "css", "sql", "yaml", "yml", "gradle")
-                if (isTextLike) {
+                if (ext == "zip" || file.mimeType == "application/zip" || file.mimeType == "application/x-zip-compressed") {
+                    val text = runCatching {
+                        appContext.contentResolver.openInputStream(Uri.parse(file.uri))?.use { ZipProjectReader.read(it, (budget - 1_000).coerceAtLeast(0)) }
+                    }.getOrNull().orEmpty()
+                    sb.appendLine("--- Extracted ZIP: ${file.displayName} ---")
+                    sb.appendLine(text.ifBlank { "(could not read this archive)" })
+                    budget = (budget - text.length).coerceAtLeast(0)
+                } else if (isTextLike) {
                     val limit = budget + 1
                     val snippet = runCatching {
                         val uri = Uri.parse(file.uri)

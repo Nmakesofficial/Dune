@@ -66,4 +66,19 @@
     public *** i(...);
 }
 
+# WorkManager / Room (prevent R8 full mode from stripping WorkDatabase / RoomDatabase_Impl constructors invoked via reflection at startup)
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
+-keep class androidx.work.impl.WorkDatabase_Impl {
+    <init>();
+}
+-keep class androidx.work.impl.WorkDatabase {
+    *;
+}
+-keep class * extends androidx.work.Worker
+-keep class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+
 # Analytics wrapper: event/param names are string constants, nothing reflective; keep nothing extra.

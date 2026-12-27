@@ -210,6 +210,21 @@
     <string name="connectors_manage_cta">إدارة</string>
     <string name="workspace_oauth_connected">Google Drive وColab متصلان</string>
     <string name="workspace_oauth_connect">ربط حساب Google</string>
+    <string name="connectors_sheet_title">اربط أدواتك\nفي Dune</string>
+    <string name="connectors_sheet_subtitle">يمكن لـ Dune البحث وإنشاء المسودات وجلب السياق من تطبيقاتك دون مغادرة المحادثة.</string>
+    <string name="connectors_action_connect">ربط</string>
+    <string name="connectors_action_connected">متصل</string>
+    <string name="connectors_action_enable">تفعيل</string>
+    <string name="connectors_add_more_cta">إضافة روابط</string>
+    <string name="connectors_sheets_name">جداول Google</string>
+    <string name="cd_close_connectors">إغلاق الروابط</string>
+    <string name="cd_edit_message">تعديل الرسالة</string>
+    <string name="edit_message_title">تعديل الرسالة</string>
+    <string name="edit_message_cancel">إلغاء</string>
+    <string name="edit_message_save_send">حفظ وإعادة الإرسال</string>
+    <string name="retry_label">إعادة المحاولة</string>
+    <string name="message_interrupted_note">توقف الرد. اضغط على إعادة المحاولة للمتابعة أو المحاولة مجدداً.</string>
+    <string name="message_stopped_note">تم إيقاف الرد.</string>
 
     <!-- Login & Sign Up Screen -->
     <string name="login_signup_welcome">إنشاء حساب</string>
@@ -266,4 +281,5 @@
     <string name="login_card_connectors_sub">GitHub • Firebase • Maps</string>
     <string name="login_card_think_title">تفكير عميق</string>
     <string name="login_card_think_sub">خطوات واضحة • عربي وإنجليزي</string>
+    <string name="connectors_action_disconnect">فك الربط</string>
 </resources>

@@ -16,9 +16,6 @@ import com.example.ui.theme.detectLanguagesInText
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
@@ -44,7 +41,6 @@ class GeminiChatReplyRepository(
     companion object {
         private const val TAG = "GeminiChatRepo"
         private const val MAX_HISTORY_TURNS = 12
-        private const val RETRY_BACKOFF_MS = 1_000L
     }
 
     private val ai = GeminiAiService(context.applicationContext ?: context)
@@ -74,6 +70,7 @@ class GeminiChatReplyRepository(
         InputLimits.requireUserText(userText)
         val startedAt = System.currentTimeMillis()
         val isArabic = containsArabicScript(userText) ||
+            userText.contains("Reply in Arabic.", ignoreCase = true) ||
             (userText.isBlank() && voiceLanguageTag.startsWith("ar", ignoreCase = true))
         val detectedLangs = detectLanguagesInText(userText)
 
@@ -110,14 +107,11 @@ class GeminiChatReplyRepository(
                 if (parentalRuleNote.isNotEmpty()) append("\n\n").append(parentalRuleNote)
                 append("\n[").append(langHint).append(']')
             }
-            val spokenText = retryOnce { isRetry ->
-                ai.streamVoiceReply(
-                    history = aiHistory,
-                    userPrompt = prompt,
-                    onAccumulatedText = onStreamDelta,
-                    isRetry = isRetry
-                )
-            }
+            val spokenText = ai.streamVoiceReply(
+                history = aiHistory,
+                userPrompt = prompt,
+                onAccumulatedText = onStreamDelta
+            )
             if (spokenText.isBlank()) {
                 throw IllegalStateException(if (isArabic) "أعاد Symphony رداً فارغاً." else "Symphony returned an empty response.")
             }
@@ -132,16 +126,24 @@ class GeminiChatReplyRepository(
             )
         }
 
+        ConnectorIntent.parse(userText)?.let { (connect, id) ->
+            val marker = if (connect) "[[connect:$id]]" else "[[disconnect:$id]]"
+            val lead = if (isArabic) "اضغط الزر لإتمام العملية:" else "Tap the button to finish:"
+            return ReplyResult(
+                title = if (isArabic) "الموصلات" else "Connectors",
+                text = "$lead\n$marker",
+                isPreviewPlaceholder = false,
+                isArabic = isArabic,
+                detectedLanguages = detectedLangs,
+                replyMode = ReplyMode.CHAT
+            )
+        }
+
         // 3) Resolve rich display mode seamlessly
         val previousDevProject = history.lastOrNull { it.devProject != null }?.devProject
         var needsWeb = false
-        // The user is asking the AI to manage an already-connected website: answer in chat and let the
-        // model call that site's MCP tools (even when Agent mode is on, unless it is a brand-new build).
-        val manageSiteViaMcp = websiteMcp != null && websiteMcp.hasTools &&
-            isWebsiteManagementRequest(userText, websiteMcp.siteNames)
         val effectiveMode = when {
             isCreateImageMode -> ReplyMode.IMAGE_GEN
-            manageSiteViaMcp -> ReplyMode.CHAT
             isAgentModeEnabled -> ReplyMode.DEV_AGENT
             replyMode != ReplyMode.CHAT -> replyMode
             else -> {
@@ -264,47 +266,47 @@ class GeminiChatReplyRepository(
                 val existingContext = if (!startFresh && previousDevProject != null) {
                     buildString {
                         appendLine("Existing project: ${previousDevProject.projectName} (${previousDevProject.stackLabel})")
-                        previousDevProject.files.take(6).forEach { f ->
+                        appendLine("All files: " + previousDevProject.files.joinToString { it.path })
+                        previousDevProject.files.take(20).forEach { f ->
                             appendLine("--- ${f.path} (${f.language}) ---")
-                            appendLine(f.content.take(2500))
+                            appendLine(f.content.take(5000))
                         }
                         appendLine("\nApply the user's change request cleanly and return complete updated files in the SAME stack (${previousDevProject.stackLabel}).")
                     }
                 } else ""
-<<<<<<< HEAD
-                val websiteMcpHint = if (
-=======
-                val aiManagedSite = wantsAiManagedWebsite(userText)
-                val websiteMcpHint = if (
-                    aiManagedSite ||
->>>>>>> 953ed56 (Update project with latest changes)
-                    activeConnectors.any { it.contains("Website MCP", ignoreCase = true) } ||
-                    (userText.contains("mcp", ignoreCase = true) && (userText.contains("website", ignoreCase = true) || userText.contains("site", ignoreCase = true) || userText.contains("موقع", ignoreCase = true)))
-                ) {
-                    " WEBSITE + MCP REQUIREMENT: Include a built-in Streamable HTTP MCP endpoint (`/mcp`) in a Cloudflare Worker (`src/worker.js` + `wrangler.toml`) alongside the static site (`public/index.html`, `public/styles.css`, `public/app.js`). Protect `/mcp` with constant-time SHA-256 Bearer token verification (`env.MCP_AUTH_TOKEN`), expose tools to read and update site content (`get_site_content`, `update_hero`, `upsert_section`, `delete_section`, `create_page`, `list_pages`), escape HTML and render user content safely via `textContent` (never `innerHTML`), and include clear deploy steps in `README.md` so the user can connect it inside Dune's AI Task Hub."
-                } else {
-                    ""
-                }
+                val websiteMcpHint = if (userText.contains("mcp", ignoreCase = true)) DuneMcpContract.RULES else ""
                 val stackRule = when {
-                    websiteMcpHint.isNotEmpty() -> websiteMcpHint
                     requestedStack != null -> " STRICT STACK FIDELITY: The user explicitly requested **${requestedStack.first}**. ${requestedStack.second} Do NOT substitute plain standalone HTML/CSS/JS when a different framework or language was requested. Put the main source entry file FIRST in the `files` array."
                     activeConnectors.any { it.contains("Colab", ignoreCase = true) } -> " Prefer Python (main.py + optional requirements.txt) structured cleanly so it runs directly on Google Colab MCP and converts cleanly into a Google Drive .ipynb notebook."
                     else -> " Match the exact programming language and framework implied by the user's request (React, Python, C++, Rust, Go, Kotlin, Swift, HTML/CSS/JS, etc.) with idiomatic project files, and put the primary entry source file FIRST in `files`."
                 }
-                val prompt = buildMultimodalPrompt(
-                    instruction = "$existingContext\nUser coding request: $userText\nWrite complete, clean, idiomatic, runnable project files.$stackRule Summarize clearly in ${if (isArabic) "Arabic" else "English"}.",
-                    bitmaps = bitmaps,
-                    fileSnippets = fileSnippets,
-                    videos = videos
-                )
-                val json = ai.generateStructuredJson(
-                    systemPrompt = "$systemBase ROLE: senior polyglot software engineer. You ALWAYS build in the exact language and framework requested by the user (React/TSX, Next.js, Vue, Python, C++, C, Rust, Go, Kotlin, Java, Swift, Flutter, C#, SQL, etc.) and NEVER silently fall back to plain HTML. Always order `files` with the main source entry file first.",
-                    promptContent = prompt,
+                suspend fun generate(extra: String): String = ai.generateStructuredJson(
+                    systemPrompt = "$systemBase ROLE: senior polyglot software engineer. You ALWAYS build in the exact language and framework requested by the user and NEVER silently fall back to plain HTML. Order `files` with the main entry file first." + ProjectThinking.LAYERS,
+                    promptContent = buildMultimodalPrompt(
+                        instruction = "$existingContext\nUser coding request: $userText\nWrite complete, runnable project files.$stackRule Summarize in ${if (isArabic) "Arabic" else "English"}$websiteMcpHint.$extra",
+                        bitmaps = bitmaps,
+                        fileSnippets = fileSnippets,
+                        videos = videos
+                    ),
                     schema = GeminiSchemas.devAgentSchema,
-                    maxTokens = 8192,
-                    thinkingLevel = ThinkingLevel.MEDIUM,
-                    primaryTimeoutMs = 65_000L
+                    maxTokens = 65536,
+                    thinkingLevel = ThinkingLevel.HIGH,
+                    primaryTimeoutMs = 300_000L,
+                    onPartial = { onStreamDelta?.invoke(LiveBuildProgress.render(it, isArabic)) }
                 )
+                onStreamDelta?.invoke(LiveBuildProgress.render("", isArabic))
+                val json = if (startFresh) {
+                    generate("")
+                } else {
+                    // Edits: keep every old file the model did not rewrite.
+                    val result = org.json.JSONObject(generate("\nReturn only the new or changed files."))
+                    val merged = result.optJSONArray("files") ?: org.json.JSONArray()
+                    val changed = (0 until merged.length()).mapNotNull { merged.optJSONObject(it)?.optString("path") }.toSet()
+                    previousDevProject?.files.orEmpty().filter { it.path !in changed }.forEach {
+                        merged.put(org.json.JSONObject().put("path", it.path).put("language", it.language).put("content", it.content))
+                    }
+                    result.put("files", merged).toString()
+                }
                 val (project, files) = GeminiSchemas.parseDevAgentProject(json, userText, isArabic)
                 val realSteps = buildList {
                     if (isArabic) {
@@ -317,15 +319,9 @@ class GeminiChatReplyRepository(
                         add("Configured run command: ${project.cliCommand}")
                     }
                 }
-<<<<<<< HEAD
-=======
-                val replyBody = if (websiteMcpHint.isNotEmpty()) {
-                    project.summary + websiteMcpNextSteps(isArabic)
-                } else project.summary
->>>>>>> 953ed56 (Update project with latest changes)
                 ReplyResult(
                     title = project.projectName,
-                    text = replyBody,
+                    text = project.summary,
                     isPreviewPlaceholder = false,
                     isArabic = isArabic,
                     detectedLanguages = detectLanguagesInText(project.summary).ifEmpty { detectedLangs },
@@ -350,18 +346,15 @@ class GeminiChatReplyRepository(
                 val offersNote = baseResults.offers.joinToString("\n") {
                     "- ${it.title} | ${it.retailer} | $${it.priceUsd} | rating ${it.rating}"
                 }
-                val (advice, modelUsed) = retryOnce { isRetry ->
-                    ai.streamChatReply(
-                        systemPrompt = "$systemBase Write a concise 2-3 sentence buying comparison summary without fabricating unverified live prices.",
-                        history = emptyList(),
-                        userContent = content {
-                            text("User shopping query: $userText\nCatalog comparison options:\n$offersNote\nReply in ${if (isArabic) "Arabic" else "English"}.")
-                        },
-                        deepThinking = false,
-                        maxTokens = 1024,
-                        isRetry = isRetry
-                    )
-                }
+                val (advice, modelUsed) = ai.streamChatReply(
+                    systemPrompt = "$systemBase Write a concise 2-3 sentence buying comparison summary without fabricating unverified live prices.",
+                    history = emptyList(),
+                    userContent = content {
+                        text("User shopping query: $userText\nCatalog comparison options:\n$offersNote\nReply in ${if (isArabic) "Arabic" else "English"}.")
+                    },
+                    deepThinking = false,
+                    maxTokens = 1024
+                )
                 val enriched = baseResults.copy(summary = advice.ifBlank { baseResults.summary })
                 ReplyResult(
                     title = enriched.query,
@@ -443,9 +436,9 @@ class GeminiChatReplyRepository(
                 val aiHistory = buildHistoryContents(history, excludeLastUser = true)
                 val promptText = buildString {
                     if (userText.isNotBlank()) append(userText)
-                    else if (videos.isNotEmpty() && bitmaps.isEmpty()) append(if (isArabic) "شاهد هذا الفيديو ولخّص أهم ما يحدث فيه بوضوح." else "Watch the attached video(s) and summarize what happens clearly.")
-                    else if (bitmaps.isNotEmpty()) append(if (isArabic) "صف هذه الصورة وحلّل أهم تفاصيلها بوضوح." else "Describe and analyze the attached image(s) clearly.")
-                    else if (attachedFileNames.isNotEmpty()) append(if (isArabic) "لخّص وحلّل الملفات المرفقة." else "Summarize and analyze the attached file(s).")
+                    else if (videos.isNotEmpty() && bitmaps.isEmpty()) append("Watch the attached video(s) and summarize what happens clearly.")
+                    else if (bitmaps.isNotEmpty()) append("Describe and analyze the attached image(s) clearly.")
+                    else if (attachedFileNames.isNotEmpty()) append("Summarize and analyze the attached file(s).")
                 }
                 val webHits = if (bitmaps.isEmpty() && videos.isEmpty() && TinyFishSearchService.isConfigured && needsWeb
                 ) {
@@ -459,44 +452,14 @@ class GeminiChatReplyRepository(
                     append("Question: ").append(TinyFishSearchService.cleanQuery(promptText))
                 }
                 val userContent = buildMultimodalPrompt(groundedPrompt, bitmaps, fileSnippets, videos)
-                var websiteToolCalls = 0
-                val (rawReply, modelUsed) = if (websiteMcp != null && websiteMcp.hasTools) {
-                    retryOnce { isRetry ->
-                        if (isRetry && websiteToolCalls > 0) {
-                            // Never replay website changes: a retry could apply the same edit twice.
-                            throw IllegalStateException(
-                                if (isArabic) "تم تنفيذ بعض التعديلات على الموقع قبل انقطاع الرد، لذلك لم أُعد المحاولة تلقائياً لتجنب تكرارها. تحقق من الموقع ثم أعد الطلب."
-                                else "Some website changes were already applied before the reply was interrupted, so I did not retry automatically (to avoid applying them twice). Check the site, then ask again."
-                            )
-                        }
-                        ai.toolChatReply(
-                            systemPrompt = systemBase + websiteMcp.systemPromptAddendum(isArabic),
-                            history = aiHistory,
-                            userContent = userContent,
-                            declarations = websiteMcp.declarations,
-                            deepThinking = isThinkingEnabled,
-                            executeTool = { name, args ->
-                                websiteToolCalls++
-                                websiteMcp.execute(name, args)
-                            },
-                            maxTokens = 4096,
-                            onProgress = onStreamDelta,
-                            isRetry = isRetry
-                        )
-                    }
-                } else {
-                    retryOnce { isRetry ->
-                        ai.streamChatReply(
-                            systemPrompt = systemBase,
-                            history = aiHistory,
-                            userContent = userContent,
-                            deepThinking = isThinkingEnabled,
-                            maxTokens = 4096,
-                            onAccumulatedText = onStreamDelta,
-                            isRetry = isRetry
-                        )
-                    }
-                }
+                val (rawReply, modelUsed) = ai.streamChatReply(
+                    systemPrompt = systemBase,
+                    history = aiHistory,
+                    userContent = userContent,
+                    deepThinking = isThinkingEnabled,
+                    maxTokens = if (isThinkingEnabled) 8192 else 4096,
+                    onAccumulatedText = onStreamDelta
+                )
                 if (rawReply.isBlank()) {
                     throw IllegalStateException(
                         if (isArabic) "أعاد Symphony رداً فارغاً." else "Symphony returned an empty response."
@@ -509,19 +472,11 @@ class GeminiChatReplyRepository(
                     if (isArabic) {
                         add(if (isThinkingEnabled) "تفعيل وضع التفكير العميق" else "معالجة الطلب مباشرة")
                         if (webHits.isNotEmpty()) add("توثيق الإجابة من ${webHits.size} نتائج ويب")
-<<<<<<< HEAD
-=======
-                        if (websiteToolCalls > 0) add("إدارة الموقع عبر MCP ($websiteToolCalls استدعاء)")
->>>>>>> 953ed56 (Update project with latest changes)
                         if (activeConnectors.isNotEmpty()) add("مراعاة الروابط النشطة: ${activeConnectors.joinToString("، ")}")
                         if (bitmaps.isNotEmpty() || videos.isNotEmpty() || fileSnippets.isNotBlank()) add("تحليل المرفقات والملفات المرسلة")
                     } else {
                         add(if (isThinkingEnabled) "Applied deeper reasoning pass" else "Processed request directly")
                         if (webHits.isNotEmpty()) add("Grounded with ${webHits.size} live web result(s)")
-<<<<<<< HEAD
-=======
-                        if (websiteToolCalls > 0) add("Managed the website via MCP ($websiteToolCalls call(s))")
->>>>>>> 953ed56 (Update project with latest changes)
                         if (activeConnectors.isNotEmpty()) add("Aware of active connectors: ${activeConnectors.joinToString(", ")}")
                         if (bitmaps.isNotEmpty() || videos.isNotEmpty() || fileSnippets.isNotBlank()) add("Analyzed attached media/files")
                     }
@@ -535,11 +490,7 @@ class GeminiChatReplyRepository(
                     replyMode = ReplyMode.CHAT,
                     thinkingNotes = buildThinkingSummary(
                         startedAtMs = startedAt,
-<<<<<<< HEAD
                         enabled = isThinkingEnabled || webHits.isNotEmpty(),
-=======
-                        enabled = isThinkingEnabled || webHits.isNotEmpty() || websiteToolCalls > 0,
->>>>>>> 953ed56 (Update project with latest changes)
                         isArabic = replyArabic,
                         labelAr = "تفكير متقدم",
                         labelEn = "Deep reasoning",
@@ -549,20 +500,6 @@ class GeminiChatReplyRepository(
                 )
             }
         }
-    }
-
-    /** Runs [block], retrying once after a backoff on timeouts and 5xx only. */
-    private suspend fun <T> retryOnce(block: suspend (isRetry: Boolean) -> T): T {
-        try {
-            return block(false)
-        } catch (e: Exception) {
-            // A withTimeout expiry may be retried; cancellation of the caller may not.
-            currentCoroutineContext().ensureActive()
-            if (!AppError.from(e).isRetryable) throw e
-            AppLog.w(TAG, "Chat attempt failed; retrying once", e)
-        }
-        delay(RETRY_BACKOFF_MS)
-        return block(true)
     }
 
     private fun buildMultimodalPrompt(
@@ -604,14 +541,18 @@ class GeminiChatReplyRepository(
         activeConnectors: List<String>,
         parental: ParentalControlsConfig
     ): String = buildString {
+        val core = SymphonyPrompt.CORE
+        append(core)
+        if (!core.contains("DUNE APP CAPABILITIES")) {
+            append(SymphonyPrompt.CAPABILITIES)
+        }
         append(
-            SymphonyPrompt.CORE +
-                "Always reply in the same language as the user's message. " +
+            "Always reply in the same language as the user's message. " +
                 "Behave like a polished, complete app: lead with the direct answer, then only the detail that helps; no filler or repeated questions; admit uncertainty instead of guessing; when web results are supplied, rely on them and cite [n]. " +
                 "For standard chat replies, format cleanly with rich Markdown (clear headings, short paragraphs, bullet lists, bold key terms, tables when comparing items, and fenced code blocks with language tags for code). "
         )
         if (isArabic) {
-            append("When writing in Arabic, use clear, fluent Modern Standard Arabic with natural punctuation and clean RTL-friendly Markdown structure. ")
+            append("Reply in Arabic using clear, fluent Modern Standard Arabic with natural punctuation and clean RTL-friendly Markdown structure. ")
         }
         if (activeConnectors.isNotEmpty()) {
             append(
@@ -717,54 +658,6 @@ class GeminiChatReplyRepository(
     private fun stripSlashCommand(raw: String): String =
         raw.trim().replace(Regex("^/[a-zA-Z]+\\s*"), "").trim()
 
-    /** True when the user wants a website AND wants the AI to be able to manage/update it afterwards. */
-    private fun wantsAiManagedWebsite(raw: String): Boolean {
-        val l = raw.lowercase(Locale.ROOT)
-        val mentionsSite = listOf("website", "web site", "landing page", " site", "موقع", "صفحة هبوط").any { it in " $l" }
-        if (!mentionsSite) return false
-        return listOf(
-            "manage it with ai", "manage it by ai", "manage it using ai", "manage with ai", "managed by ai",
-            "ai-managed", "ai managed", "control it with ai", "edit it with ai", "update it with ai",
-            "update it by ai", "ai to manage", "ai can manage", "ai to update", "ai to edit", "let ai manage",
-            "through ai", "via ai", "talk to ai to", "ask ai to update", "ask ai to edit",
-            "ادارته بالذكاء", "إدارته بالذكاء", "اديره بالذكاء", "أديره بالذكاء", "ادير الموقع بالذكاء",
-            "تحديثه بالذكاء", "تعديله بالذكاء", "أتحكم فيه بالذكاء", "اتحكم فيه بالذكاء", "يديره الذكاء",
-            "ادارته بواسطة", "إدارته بواسطة", "بواسطة الذكاء", "عن طريق الذكاء", "عبر الذكاء",
-            "ادارته بال ai", "إدارته بال ai", "أديره بال ai", "اديره بال ai", "ادارته بـ ai", "إدارته بـ ai"
-        ).any { it in l }
-    }
-
-    /** True when the user is asking to read/change content of an already-connected website. */
-    private fun isWebsiteManagementRequest(raw: String, siteNames: List<String>): Boolean {
-        if (isNewProjectRequest(raw)) return false
-        val l = raw.lowercase(Locale.ROOT)
-        if (siteNames.any { it.length >= 3 && it.lowercase(Locale.ROOT) in l }) return true
-        val genericSite = listOf("my site", "my website", "the website", "موقعي", "موقعنا", "الموقع").any { it in l }
-        if (!genericSite) return false
-        val verbs = listOf(
-            "change", "edit", "update", "add", "rename", "replace", "show", "read", "list", "publish", "rewrite",
-            "غيّر", "غير ", "عدّل", "عدل", "حدّث", "حدث", "أضف", "اضف", "اعرض", "أظهر", "اقرأ", "اكتب", "بدّل", "بدل"
-        ).any { it in l }
-        val nouns = listOf(
-            "hero", "headline", "title", "heading", "section", "page", "text", "content", "copy", "subtitle",
-            "description", "banner", "العنوان", "عنوان", "القسم", "قسم", "الصفحة", "صفحة", "المحتوى", "محتوى",
-            "النص", "نص", "الوصف", "البانر", "الرئيسية"
-        ).any { it in l }
-        return verbs && nouns
-    }
-
-    private fun websiteMcpNextSteps(isArabic: Boolean): String = if (isArabic) {
-        "\n\n---\n**لإدارة الموقع بالذكاء الاصطناعي:**\n" +
-            "1. انشر المشروع على Cloudflare Workers واضبط `MCP_AUTH_TOKEN` كما في README.\n" +
-            "2. افتح **مهمة AI ← Website MCP** وأدخل رابط `/mcp` والتوكن.\n" +
-            "3. بعد الربط اطلب مني هنا مثل: «غيّر عنوان موقعي الرئيسي» وسأنفّذه عبر أدوات MCP."
-    } else {
-        "\n\n---\n**To manage this site with AI:**\n" +
-            "1. Deploy the project to Cloudflare Workers and set `MCP_AUTH_TOKEN` as described in the README.\n" +
-            "2. Open **AI Task → Website MCP** and enter your `/mcp` URL and token.\n" +
-            "3. Then just ask me here, e.g. \"change my site's hero title\", and I'll apply it through the MCP tools."
-    }
-
     private fun isNewProjectRequest(raw: String): Boolean {
         val lower = raw.lowercase(Locale.ROOT)
         return listOf(
@@ -790,6 +683,6 @@ class GeminiChatReplyRepository(
         return null
     }
 
-    private suspend fun routeReplyMode(userText: String): Pair<ReplyMode, Boolean> =
-        ReplyRouter.route(userText) { ai.classifyReplyMode(it) }
+    private fun routeReplyMode(userText: String): Pair<ReplyMode, Boolean> =
+        ReplyRouter.routeFast(userText)
 }

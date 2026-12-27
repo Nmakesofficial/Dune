@@ -3,7 +3,7 @@ package com.example.data
 /** Hard input limits for AI requests. Oversized input is rejected (never silently truncated). */
 object InputLimits {
     const val MAX_USER_TEXT_CHARS = 8_000
-    const val MAX_FILE_SNIPPET_CHARS = 20_000
+    const val MAX_FILE_SNIPPET_CHARS = 150_000
     /** Gemini inline requests cap at ~20 MB after base64 (+33%), so keep raw video under 14 MB in total. */
     const val MAX_VIDEO_TOTAL_BYTES = 14L * 1024 * 1024
     const val MAX_VIDEO_COUNT = 2

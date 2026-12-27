@@ -529,12 +529,11 @@ private fun EmailTaskTab(
                 }
                 SoftPremiumSecondaryButton(
                     onClick = {
-                        val prompt = if (isArabic) {
-                            "اكتب لي مسودة بريد إلكتروني احترافية إلى ${to.ifBlank { "المستلم" }} بعنوان: ${subject.ifBlank { "متابعة" }}. ${body}"
-                        } else {
-                            "Help me draft a concise, professional email to ${to.ifBlank { "the recipient" }} with subject \"${subject.ifBlank { "Follow-up" }}\". $body"
+                        val prompt = buildString {
+                            append("Help me draft a concise, professional email to ${to.ifBlank { "the recipient" }} with subject \"${subject.ifBlank { "Follow-up" }}\". $body".trim())
+                            if (isArabic) append(" Reply in Arabic.")
                         }
-                        onAskAi(prompt.trim())
+                        onAskAi(prompt)
                     },
                     modifier = Modifier.weight(1f).testTag("ai_task_email_ask_ai_button")
                 ) {
@@ -562,10 +561,9 @@ private fun EmailTaskTab(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(role = Role.Button) {
-                                val prompt = if (isArabic) {
-                                    "لخّص هذا البريد واقترح رداً مناسباً:\nالمرسل: ${mail.from}\nالموضوع: ${mail.subject}\nمقتطف: ${mail.snippet}"
-                                } else {
-                                    "Summarize this email and suggest a reply:\nFrom: ${mail.from}\nSubject: ${mail.subject}\nSnippet: ${mail.snippet}"
+                                val prompt = buildString {
+                                    append("Summarize this email and suggest a reply:\nFrom: ${mail.from}\nSubject: ${mail.subject}\nSnippet: ${mail.snippet}")
+                                    if (isArabic) append("\nReply in Arabic.")
                                 }
                                 onAskAi(prompt)
                             }
@@ -634,12 +632,11 @@ private fun DocsTaskTab(
                 }
                 SoftPremiumSecondaryButton(
                     onClick = {
-                        val prompt = if (isArabic) {
-                            "اكتب لي مستنداً منظماً بعنوان \"${title.ifBlank { "مستند جديد" }}\". $content"
-                        } else {
-                            "Draft a clean, structured Google Doc titled \"${title.ifBlank { "Untitled Doc" }}\". $content"
+                        val prompt = buildString {
+                            append("Draft a clean, structured Google Doc titled \"${title.ifBlank { "Untitled Doc" }}\". $content".trim())
+                            if (isArabic) append(" Reply in Arabic.")
                         }
-                        onAskAi(prompt.trim())
+                        onAskAi(prompt)
                     },
                     modifier = Modifier.weight(1f).testTag("ai_task_doc_ask_ai_button")
                 ) {
@@ -737,10 +734,9 @@ private fun SheetsTaskTab(
                 }
                 SoftPremiumSecondaryButton(
                     onClick = {
-                        val prompt = if (isArabic) {
-                            "صمم لي جدول بيانات منظماً بعنوان \"${title.ifBlank { "جدول تتبع" }}\" بالأعمدة: $headers"
-                        } else {
-                            "Design a Google Sheet table titled \"${title.ifBlank { "Tracker" }}\" with columns: $headers"
+                        val prompt = buildString {
+                            append("Design a Google Sheet table titled \"${title.ifBlank { "Tracker" }}\" with columns: $headers")
+                            if (isArabic) append(" Reply in Arabic.")
                         }
                         onAskAi(prompt)
                     },

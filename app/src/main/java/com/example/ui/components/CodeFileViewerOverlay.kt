@@ -1295,6 +1295,14 @@ fun DevAgentFullScreenIde(
                                     val rowLangTag = formatLanguageBadge(
                                         com.example.data.GeminiSchemas.inferLanguageFromPath(file.path, file.language)
                                     )
+                                    languageIconFor(file.path)?.let {
+                                        Icon(
+                                            painter = androidx.compose.ui.res.painterResource(it),
+                                            contentDescription = null,
+                                            tint = mutedInk,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                     Text(
                                         text = buildString {
                                             if (rowLangTag.isNotBlank()) append("$rowLangTag · ")

@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.content.res.AssetManager
 import android.content.res.Configuration
 import android.content.res.Resources
+import android.os.LocaleList
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -353,6 +354,8 @@ fun DuneTheme(
     }
 }
 
+val LocalAppLanguage = staticCompositionLocalOf { AppLanguage.ENGLISH }
+
 @Composable
 fun ProvideAppLocale(
     language: AppLanguage,
@@ -366,17 +369,18 @@ fun ProvideAppLocale(
     val backPressedOwner = LocalOnBackPressedDispatcherOwner.current
 
     val locale = remember(language) {
-        if (language == AppLanguage.ENGLISH) Locale.ENGLISH
+        if (language == AppLanguage.ENGLISH) Locale.US
         else Locale.forLanguageTag(language.code)
     }
     val baseConfig = baseContext.resources.configuration
-    val localizedConfig = remember(baseConfig, locale) {
+    val localizedConfig = remember(baseConfig, language) {
         Configuration(baseConfig).apply {
             setLocale(locale)
+            setLocales(LocaleList(locale))
             setLayoutDirection(locale)
         }
     }
-    val localizedContext = remember(baseContext, localizedConfig) {
+    val localizedContext = remember(baseContext, language) {
         val localizedResources = runCatching {
             baseContext.createConfigurationContext(localizedConfig).resources
         }.getOrElse {
@@ -387,6 +391,7 @@ fun ProvideAppLocale(
     val layoutDirection = if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
 
     val providedValues = buildList {
+        add(LocalAppLanguage provides language)
         add(LocalContext provides localizedContext)
         add(LocalConfiguration provides localizedConfig)
         add(LocalLayoutDirection provides layoutDirection)
@@ -431,9 +436,20 @@ private tailrec fun Context.unwrapLocalizedContext(): Context =
 @Composable
 fun appStringResource(@androidx.annotation.StringRes id: Int, vararg args: Any): String {
     val context = LocalContext.current
-    val config = LocalConfiguration.current
-    val localized = remember(context, config) {
-        runCatching { context.createConfigurationContext(config) }.getOrDefault(context)
+    val appLanguage = LocalAppLanguage.current
+    val localized = remember(context, appLanguage) {
+        val base = context.unwrapLocalizedContext()
+        val locale = if (appLanguage == AppLanguage.ENGLISH) {
+            Locale.US
+        } else {
+            Locale.forLanguageTag(appLanguage.code)
+        }
+        val config = Configuration(base.resources.configuration).apply {
+            setLocale(locale)
+            setLocales(LocaleList(locale))
+            setLayoutDirection(locale)
+        }
+        runCatching { base.createConfigurationContext(config) }.getOrDefault(base)
     }
     return if (args.isEmpty()) localized.resources.getString(id) else localized.resources.getString(id, *args)
 }

@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
@@ -48,7 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
+import com.example.ui.theme.appStringResource as stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -85,6 +86,8 @@ fun DuneMessageItem(
     isPlayingPaper: Boolean,
     playingParagraphIndex: Int,
     isStreaming: Boolean = false,
+    activeConnectorIds: Set<String> = emptySet(),
+    onConnectorAction: (id: String, connect: Boolean) -> Unit = { _, _ -> },
     isRefreshingMarket: Boolean = false,
     wishlistIds: Set<String> = emptySet(),
     onCopyClick: (String) -> Unit,
@@ -111,12 +114,16 @@ fun DuneMessageItem(
     onConnectStore: (name: String, platform: String, url: String) -> Unit = { _, _, _ -> },
     onExportSellerJson: (SellerListingData) -> Unit = {},
     onExploreKnowledgeQuery: (String) -> Unit = {},
+    onDraftEmailReply: (com.example.model.EmailSummaryItem) -> Unit = {},
+    onEditUserMessage: (ChatMessage) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (message.role == ChatRole.USER) {
         UserMessageBubble(
             message = message,
             onImageClick = onImageClick,
+            onCopyClick = onCopyClick,
+            onEditClick = { onEditUserMessage(message) },
             modifier = modifier
         )
     } else {
@@ -126,6 +133,8 @@ fun DuneMessageItem(
             isPlayingPaper = isPlayingPaper,
             playingParagraphIndex = playingParagraphIndex,
             isStreaming = isStreaming,
+            activeConnectorIds = activeConnectorIds,
+            onConnectorAction = onConnectorAction,
             isRefreshingMarket = isRefreshingMarket,
             wishlistIds = wishlistIds,
             onCopyClick = onCopyClick,
@@ -151,6 +160,7 @@ fun DuneMessageItem(
             onConnectStore = onConnectStore,
             onExportSellerJson = onExportSellerJson,
             onExploreKnowledgeQuery = onExploreKnowledgeQuery,
+            onDraftEmailReply = onDraftEmailReply,
             modifier = modifier
         )
     }
@@ -160,6 +170,8 @@ fun DuneMessageItem(
 private fun UserMessageBubble(
     message: ChatMessage,
     onImageClick: (String) -> Unit,
+    onCopyClick: (String) -> Unit = {},
+    onEditClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = DuneTheme.colors
@@ -175,6 +187,7 @@ private fun UserMessageBubble(
         bottomEnd = 6.dp
     )
 
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -319,12 +332,56 @@ private fun UserMessageBubble(
                     )
                 }
             }
+
+            // Quiet Copy & Edit actions beneath the user bubble (48.dp min touch targets)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                val copyCd = stringResource(R.string.cd_copy_message)
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { onCopyClick(message.text) }
+                        .semantics { contentDescription = copyCd }
+                        .testTag("user_copy_button_${message.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    ThinCopyIcon(
+                        tint = colors.muted.copy(alpha = 0.72f),
+                        modifier = Modifier.size(14.5.dp)
+                    )
+                }
+                val editCd = stringResource(R.string.cd_edit_message)
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onEditClick)
+                        .semantics { contentDescription = editCd }
+                        .testTag("user_edit_button_${message.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Edit,
+                        contentDescription = null,
+                        tint = colors.muted.copy(alpha = 0.72f),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
         }
+    }
     }
 }
 
 @Composable
 private fun AssistantEditorialReply(
+    activeConnectorIds: Set<String>,
+    onConnectorAction: (String, Boolean) -> Unit,
     message: ChatMessage,
     isSpeaking: Boolean,
     isPlayingPaper: Boolean,
@@ -355,6 +412,7 @@ private fun AssistantEditorialReply(
     onConnectStore: (name: String, platform: String, url: String) -> Unit,
     onExportSellerJson: (SellerListingData) -> Unit,
     onExploreKnowledgeQuery: (String) -> Unit,
+    onDraftEmailReply: (com.example.model.EmailSummaryItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = DuneTheme.colors
@@ -688,12 +746,40 @@ private fun AssistantEditorialReply(
 
                         if (message.text.isNotBlank() || message.liveEditingStep == null) {
                             Spacer(modifier = Modifier.height(9.dp))
-                            RichMarkdownText(
-                                markdown = message.text,
-                                onCopyCode = onCopyCode,
-                                isStreaming = isStreaming && message.liveEditingStep == null
-                            )
+                            message.gmailInboxWidget?.let { inboxData ->
+                                GmailInboxInlineCard(
+                                    data = inboxData,
+                                    onOpenGmail = onOpenExternalUrl,
+                                    onDraftReply = onDraftEmailReply
+                                )
+                                if (message.text.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                }
+                            }
+                            if (message.text.isNotBlank()) {
+                                val marker = Regex("\\[\\[(connect|disconnect):([a-z_]+)]]")
+                                RichMarkdownText(
+                                    markdown = message.text.replace(marker, "").trim(),
+                                    onCopyCode = onCopyCode,
+                                    isStreaming = isStreaming && message.liveEditingStep == null
+                                )
+                                marker.findAll(message.text).map { it.groupValues[2] }.distinct().forEach { id ->
+                                    val linked = id in activeConnectorIds
+                                    val name = id.removeSuffix("_mcp").replace('_', ' ').replaceFirstChar { it.uppercase() }
+                                    androidx.compose.material3.FilledTonalButton(
+                                        onClick = { onConnectorAction(id, !linked) },
+                                        modifier = Modifier.padding(top = 8.dp)
+                                    ) {
+                                        androidx.compose.material3.Text(
+                                            if (isArabic) (if (linked) "فك ربط $name" else "ربط $name")
+                                            else (if (linked) "Disconnect $name" else "Connect $name")
+                                        )
+                                    }
+                                }
+                            }
                         }
+
+                        if (!isStreaming) BrandStrip(message)
 
                         val attachedDevProject = message.devProject
                         if (!isStreaming && attachedDevProject != null) {

@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import androidx.core.os.ConfigurationCompat
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -23,6 +24,7 @@ import com.example.model.SafetyLevel
 import com.example.model.SubscriptionPlan
 import com.example.model.TrainingDataPrefs
 import com.example.model.UsageStats
+import com.example.model.VoicePace
 import com.example.model.VoicePreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -41,13 +43,39 @@ private const val RULES_DELIMITER = "\u001F"
 
 class PreferencesRepository(private val context: Context) {
 
+    companion object {
+        /** Maps a BCP-47 / ISO language tag to [AppLanguage.ARABIC] or [AppLanguage.ENGLISH]. */
+        fun resolveDefaultAppLanguage(languageCode: String?): AppLanguage {
+            val normalized = languageCode.orEmpty().trim().lowercase(Locale.ROOT)
+            return if (normalized == "ar" || normalized.startsWith("ar-") || normalized.startsWith("ar_")) {
+                AppLanguage.ARABIC
+            } else {
+                AppLanguage.ENGLISH
+            }
+        }
+
+        /** Reads the phone's current default language (Arabic -> AR, English or anything else -> EN). */
+        fun resolveDeviceDefaultLanguage(context: Context? = null): AppLanguage {
+            val systemLang = context?.let {
+                runCatching {
+                    ConfigurationCompat.getLocales(it.resources.configuration).get(0)?.language
+                }.getOrNull()
+            } ?: Locale.getDefault().language
+            return resolveDefaultAppLanguage(systemLang)
+        }
+    }
+
     private object Keys {
         val AUTO_READ_VOICE = booleanPreferencesKey("auto_read_voice")
         val AUTO_SEND_DICTATION = booleanPreferencesKey("auto_send_dictation")
         val DONT_SHARE_VOICE = booleanPreferencesKey("dont_share_voice")
         val VOICE_PRESET = stringPreferencesKey("voice_preset")
+        val VOICE_PACE = stringPreferencesKey("voice_pace")
         val SYSTEM_VOICE_NAME = stringPreferencesKey("system_voice_name")
+        val VOICE_LANGUAGE_AUTO = booleanPreferencesKey("voice_language_auto")
         val VOICE_LANGUAGE = stringPreferencesKey("voice_language")
+        val DICTATION_LANGUAGE_AUTO = booleanPreferencesKey("dictation_language_auto")
+        val DICTATION_LANGUAGE = stringPreferencesKey("dictation_language")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val LANGUAGE = stringPreferencesKey("app_language")
         val ENGLISH_FONT = stringPreferencesKey("english_font")
@@ -105,16 +133,23 @@ class PreferencesRepository(private val context: Context) {
         .map { prefs ->
             val parsedTheme = AppThemeMode.entries.firstOrNull { it.name == prefs[Keys.THEME_MODE] }
                 ?: AppThemeMode.PURE_WHITE
+            val deviceDefaultLang = resolveDeviceDefaultLanguage(context)
             val parsedLang = AppLanguage.entries.firstOrNull { it.name == prefs[Keys.LANGUAGE] }
-                ?: AppLanguage.ENGLISH
+                ?: deviceDefaultLang
             val parsedVoiceLang = AppLanguage.entries.firstOrNull { it.name == prefs[Keys.VOICE_LANGUAGE] }
                 ?: parsedLang
+            val parsedVoiceLangAuto = prefs[Keys.VOICE_LANGUAGE_AUTO] ?: true
+            val parsedDictationLang = AppLanguage.entries.firstOrNull { it.name == prefs[Keys.DICTATION_LANGUAGE] }
+                ?: parsedLang
+            val parsedDictationLangAuto = prefs[Keys.DICTATION_LANGUAGE_AUTO] ?: true
             val parsedEnFont = EnglishFontStyle.entries.firstOrNull { it.name == prefs[Keys.ENGLISH_FONT] }
                 ?: EnglishFontStyle.DEFAULT
             val parsedArFont = ArabicFontStyle.entries.firstOrNull { it.name == prefs[Keys.ARABIC_FONT] }
                 ?: ArabicFontStyle.DEFAULT
             val parsedVoicePreset = VoicePreset.entries.firstOrNull { it.name == prefs[Keys.VOICE_PRESET] }
                 ?: VoicePreset.WARM
+            val parsedVoicePace = VoicePace.entries.firstOrNull { it.name == prefs[Keys.VOICE_PACE] }
+                ?: VoicePace.NORMAL
             val parsedPlan = SubscriptionPlan.entries.firstOrNull { it.name == prefs[Keys.PLAN] }
                 ?: SubscriptionPlan.FREE
             val parsedSafety = SafetyLevel.entries.firstOrNull { it.name == prefs[Keys.PARENTAL_SAFETY] }
@@ -138,8 +173,12 @@ class PreferencesRepository(private val context: Context) {
                 autoSendDictation = prefs[Keys.AUTO_SEND_DICTATION] ?: false,
                 dontShareVoiceConversations = dontShareVoice,
                 voicePreset = parsedVoicePreset,
+                voicePace = parsedVoicePace,
                 selectedSystemVoiceName = prefs[Keys.SYSTEM_VOICE_NAME].orEmpty(),
+                voiceLanguageAuto = parsedVoiceLangAuto,
                 voiceLanguage = parsedVoiceLang,
+                dictationLanguageAuto = parsedDictationLangAuto,
+                dictationLanguage = parsedDictationLang,
                 themeMode = parsedTheme,
                 language = parsedLang,
                 englishFont = parsedEnFont,
@@ -203,12 +242,34 @@ class PreferencesRepository(private val context: Context) {
         context.duneDataStore.edit { it[Keys.VOICE_PRESET] = preset.name }
     }
 
+    suspend fun setVoicePace(pace: VoicePace) {
+        context.duneDataStore.edit { it[Keys.VOICE_PACE] = pace.name }
+    }
+
     suspend fun setSystemVoiceName(name: String) {
         context.duneDataStore.edit { it[Keys.SYSTEM_VOICE_NAME] = name }
     }
 
+    suspend fun setVoiceLanguageAuto(enabled: Boolean) {
+        context.duneDataStore.edit { it[Keys.VOICE_LANGUAGE_AUTO] = enabled }
+    }
+
     suspend fun setVoiceLanguage(language: AppLanguage) {
-        context.duneDataStore.edit { it[Keys.VOICE_LANGUAGE] = language.name }
+        context.duneDataStore.edit {
+            it[Keys.VOICE_LANGUAGE_AUTO] = false
+            it[Keys.VOICE_LANGUAGE] = language.name
+        }
+    }
+
+    suspend fun setDictationLanguageAuto(enabled: Boolean) {
+        context.duneDataStore.edit { it[Keys.DICTATION_LANGUAGE_AUTO] = enabled }
+    }
+
+    suspend fun setDictationLanguage(language: AppLanguage) {
+        context.duneDataStore.edit {
+            it[Keys.DICTATION_LANGUAGE_AUTO] = false
+            it[Keys.DICTATION_LANGUAGE] = language.name
+        }
     }
 
     suspend fun setThemeMode(mode: AppThemeMode) {

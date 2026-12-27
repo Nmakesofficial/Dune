@@ -99,6 +99,7 @@ import com.example.model.DunePreferences
 import com.example.model.ParentalControlsConfig
 import com.example.model.SubscriptionPlan
 import com.example.model.SystemVoiceOption
+import com.example.model.VoicePace
 import com.example.model.VoicePreset
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.security.AdminViewModel
@@ -114,7 +115,7 @@ internal enum class SettingsSubPage {
     OVERVIEW,
     APPEARANCE,
     VOICE,
-    TTS_VOICES,
+    VOICE_PRIVACY,
     FONTS,
     PARENTAL,
     USAGE,
@@ -136,10 +137,14 @@ fun SettingsPage(
     onOpenVoiceMode: () -> Unit,
     onThemeModeChanged: (AppThemeMode) -> Unit,
     onLanguageChanged: (AppLanguage) -> Unit,
+    onVoiceLanguageAutoChanged: (Boolean) -> Unit = {},
     onVoiceLanguageChanged: (AppLanguage) -> Unit,
+    onVoicePaceChanged: (VoicePace) -> Unit = {},
+    onDictationLanguageAutoChanged: (Boolean) -> Unit = {},
+    onDictationLanguageChanged: (AppLanguage) -> Unit = {},
     onVoicePresetChanged: (VoicePreset) -> Unit,
     onSystemVoiceChanged: (String) -> Unit,
-    onTestVoice: (AppLanguage, VoicePreset, String) -> Unit,
+    onTestVoice: (AppLanguage, VoicePreset, VoicePace) -> Unit,
     onDontShareVoiceChanged: (Boolean) -> Unit,
     onAutoReadChanged: (Boolean) -> Unit,
     onAutoSendChanged: (Boolean) -> Unit,
@@ -173,7 +178,7 @@ fun SettingsPage(
                 }
             }
             SettingsSubPage.PLAN_DETAIL -> SettingsSubPage.PLANS
-            SettingsSubPage.TTS_VOICES -> SettingsSubPage.VOICE
+            SettingsSubPage.VOICE_PRIVACY -> SettingsSubPage.VOICE
             else -> SettingsSubPage.OVERVIEW
         }
     }
@@ -222,8 +227,8 @@ fun SettingsPage(
     val headerTitle = when (currentPage) {
         SettingsSubPage.OVERVIEW -> if (isArabic) "الإعدادات" else "Settings"
         SettingsSubPage.APPEARANCE -> if (isArabic) "المظهر واللغة" else "Appearance"
-        SettingsSubPage.VOICE -> if (isArabic) "المحادثة الصوتية" else "Voice"
-        SettingsSubPage.TTS_VOICES -> if (isArabic) "أصوات الجهاز (TTS)" else "Device TTS voices"
+        SettingsSubPage.VOICE -> if (isArabic) "الصوت والإملاء" else "Voice and dictation"
+        SettingsSubPage.VOICE_PRIVACY -> if (isArabic) "إعدادات الخصوصية" else "Privacy settings"
         SettingsSubPage.FONTS -> if (isArabic) "الخطوط" else "Fonts"
         SettingsSubPage.PARENTAL -> when (securityState.route) {
             ParentSecurityRoute.OVERVIEW -> if (isArabic) "أمان الوالدين" else "Parent Security"
@@ -247,8 +252,8 @@ fun SettingsPage(
     val headerSubtitle = when (currentPage) {
         SettingsSubPage.OVERVIEW -> null
         SettingsSubPage.APPEARANCE -> if (isArabic) "6 مظاهر · لغتان" else "6 themes · bilingual"
-        SettingsSubPage.VOICE -> if (isArabic) "4 نبرات · 9 لغات" else "4 tones · 9 languages"
-        SettingsSubPage.TTS_VOICES -> if (isArabic) "${availableSystemVoices.size} صوت مثبت" else "${availableSystemVoices.size} installed"
+        SettingsSubPage.VOICE -> null
+        SettingsSubPage.VOICE_PRIVACY -> null
         SettingsSubPage.FONTS -> if (isArabic) "خطوط عربية وإنجليزية" else "English & Arabic"
         SettingsSubPage.PARENTAL -> when (securityState.route) {
             ParentSecurityRoute.OVERVIEW -> if (isArabic) "حالة الحماية" else "Protection status"
@@ -277,7 +282,12 @@ fun SettingsPage(
         }
     }
 
-    val activePageBg = if (currentPage == SettingsSubPage.PARENTAL) parentTokens.pageBackground else soft.sheetBg
+    val isFlatVoicePage = currentPage == SettingsSubPage.VOICE || currentPage == SettingsSubPage.VOICE_PRIVACY
+    val activePageBg = when (currentPage) {
+        SettingsSubPage.PARENTAL -> parentTokens.pageBackground
+        SettingsSubPage.VOICE, SettingsSubPage.VOICE_PRIVACY -> colors.background
+        else -> soft.sheetBg
+    }
 
     Box(
         modifier = modifier
@@ -293,75 +303,116 @@ fun SettingsPage(
                 .fillMaxSize()
                 .widthIn(max = 640.dp)
         ) {
-            // Centered header with circular elevated Back button & subtle subtitle
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
+            if (isFlatVoicePage) {
+                // Clean flat header matching the Voice and dictation reference screenshot
+                Row(
                     modifier = Modifier
-                        .size(48.dp)
-                        .minimumInteractiveComponentSize()
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = handleBack)
-                        .testTag("settings_back_button"),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
-                            .softPremiumSurface(
-                                tokens = soft,
-                                cornerRadius = 20.dp,
-                                backgroundColor = soft.cardSurface,
-                                elevation = soft.smallShadow
-                            ),
+                            .size(48.dp)
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = handleBack)
+                            .testTag("settings_back_button"),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = if (isArabic) "رجوع" else "Back",
-                            tint = soft.inkPrimary,
-                            modifier = Modifier.size(19.dp)
+                            tint = colors.headingInk,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
-                ) {
                     Text(
                         text = headerTitle,
                         style = MaterialTheme.typography.titleLarge.copy(
                             fontFamily = uiFont,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Normal,
+                            fontSize = 21.sp,
                             letterSpacing = 0.sp
                         ),
                         color = colors.headingInk,
-                        textAlign = TextAlign.Center,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
-                    if (!headerSubtitle.isNullOrBlank()) {
+                }
+            } else {
+                // Centered header with circular elevated Back button & subtle subtitle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = handleBack)
+                            .testTag("settings_back_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .softPremiumSurface(
+                                    tokens = soft,
+                                    cornerRadius = 20.dp,
+                                    backgroundColor = soft.cardSurface,
+                                    elevation = soft.smallShadow
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = if (isArabic) "رجوع" else "Back",
+                                tint = soft.inkPrimary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
                         Text(
-                            text = headerSubtitle,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = if (currentPage == SettingsSubPage.ABOUT) fonts.mono else uiFont,
-                                fontSize = 11.5.sp,
+                            text = headerTitle,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontFamily = uiFont,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 19.sp,
                                 letterSpacing = 0.sp
                             ),
-                            color = colors.muted,
+                            color = colors.headingInk,
+                            textAlign = TextAlign.Center,
                             maxLines = 1,
-                            softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (!headerSubtitle.isNullOrBlank()) {
+                            Text(
+                                text = headerSubtitle,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = if (currentPage == SettingsSubPage.ABOUT) fonts.mono else uiFont,
+                                    fontSize = 11.5.sp,
+                                    letterSpacing = 0.sp
+                                ),
+                                color = colors.muted,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
+                    Spacer(modifier = Modifier.size(48.dp))
                 }
-                Spacer(modifier = Modifier.size(48.dp))
             }
 
             AnimatedContent(
@@ -408,39 +459,35 @@ fun SettingsPage(
 
                     SettingsSubPage.VOICE -> VoiceSubPage(
                         preferences = preferences,
-                        isGhostMode = isGhostMode,
-                        availableSystemVoices = availableSystemVoices,
                         isArabic = isArabic,
                         uiFont = uiFont,
-                        onVoicePresetChanged = { preset ->
+                        onVoicePresetChanged = { preset, playPreview ->
                             onVoicePresetChanged(preset)
-                            onTestVoice(
-                                preferences.voiceLanguage,
-                                preset,
-                                preferences.selectedSystemVoiceName
-                            )
+                            if (playPreview) {
+                                onTestVoice(
+                                    preferences.resolvedVoiceLanguage(),
+                                    preset,
+                                    preferences.voicePace
+                                )
+                            }
                         },
+                        onVoiceLanguageAutoChanged = onVoiceLanguageAutoChanged,
                         onVoiceLanguageChanged = onVoiceLanguageChanged,
-                        onOpenTtsVoicesPage = { currentPage = SettingsSubPage.TTS_VOICES },
+                        onVoicePaceChanged = onVoicePaceChanged,
+                        onDictationLanguageAutoChanged = onDictationLanguageAutoChanged,
+                        onDictationLanguageChanged = onDictationLanguageChanged,
+                        onOpenPrivacySettings = { currentPage = SettingsSubPage.VOICE_PRIVACY }
+                    )
+
+                    SettingsSubPage.VOICE_PRIVACY -> VoicePrivacySubPage(
+                        preferences = preferences,
+                        isGhostMode = isGhostMode,
+                        isArabic = isArabic,
+                        uiFont = uiFont,
                         onDontShareVoiceChanged = onDontShareVoiceChanged,
                         onAutoReadChanged = onAutoReadChanged,
                         onAutoSendChanged = onAutoSendChanged,
                         onToggleGhostMode = onToggleGhostMode
-                    )
-
-                    SettingsSubPage.TTS_VOICES -> DeviceTtsVoicesSubPage(
-                        selectedVoiceName = preferences.selectedSystemVoiceName,
-                        availableSystemVoices = availableSystemVoices,
-                        isArabic = isArabic,
-                        uiFont = uiFont,
-                        onSelectVoice = { voiceName ->
-                            onSystemVoiceChanged(voiceName)
-                            onTestVoice(
-                                preferences.voiceLanguage,
-                                preferences.voicePreset,
-                                voiceName
-                            )
-                        }
                     )
 
                     SettingsSubPage.FONTS -> FontsSubPage(
@@ -716,8 +763,8 @@ private fun SettingsOverviewContent(
             SettingsGroupedCard {
                 SettingsNavRow(
                     icon = Icons.Outlined.RecordVoiceOver,
-                    title = if (isArabic) "المحادثة الصوتية واللغات" else "Voice & TTS",
-                    trailingHint = "$voicePresetShort · ${preferences.voiceLanguage.code.uppercase()}",
+                    title = if (isArabic) "الصوت والإملاء" else "Voice and dictation",
+                    trailingHint = "$voicePresetShort · ${if (preferences.voiceLanguageAuto) (if (isArabic) "تلقائي" else "Auto") else preferences.voiceLanguage.code.uppercase()}",
                     uiFont = uiFont,
                     tag = "settings_nav_voice",
                     onClick = { onNavigate(SettingsSubPage.VOICE) }

@@ -40,7 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.res.stringResource
+import com.example.ui.theme.appStringResource as stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -491,6 +491,7 @@ private fun MarkdownCodeCard(
             ) {
                 Text(
                     text = highlighted,
+                    softWrap = false,
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontFamily = fonts.mono,
                         fontSize = 12.5.sp,

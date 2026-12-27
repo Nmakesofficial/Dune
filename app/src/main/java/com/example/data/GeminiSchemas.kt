@@ -102,9 +102,9 @@ object GeminiSchemas {
                         "content" to Schema.string("Complete, idiomatic, runnable source file content in the requested language")
                     )
                 ),
-                description = "2 to 10 complete project files in the EXACT language/framework the user asked for. Put the main source entry file FIRST (e.g. src/App.tsx before index.html)."
+                description = "All complete project files requested in this pass in the EXACT language/framework the user asked for. Put the main source entry file FIRST (e.g. src/App.tsx before index.html)."
             ),
-            "editSteps" to Schema.array(Schema.string(), "3 to 7 brief step labels naming each key file created")
+            "editSteps" to Schema.array(Schema.string(), "Brief step labels, or bare file paths when asked for a plan")
         )
     )
 

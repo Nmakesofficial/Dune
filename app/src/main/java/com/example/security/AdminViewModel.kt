@@ -378,7 +378,9 @@ class AdminViewModel(
                     val preferences = PreferencesRepository(appContext)
                     return AdminViewModel(FirestoreAdminRepository(appContext)) {
                         runCatching { preferences.preferencesFlow.first().language == AppLanguage.ARABIC }
-                            .getOrDefault(false)
+                            .getOrDefault(
+                                PreferencesRepository.resolveDeviceDefaultLanguage(appContext) == AppLanguage.ARABIC
+                            )
                     } as T
                 }
             }

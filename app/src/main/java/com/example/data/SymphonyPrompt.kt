@@ -1,7 +1,9 @@
 package com.example.data
 
+import android.content.Context
 import com.example.security.CrashlyticsReporter
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.remoteconfig.remoteConfig
 import com.google.firebase.remoteconfig.remoteConfigSettings
 
@@ -16,22 +18,35 @@ object SymphonyPrompt {
 
     /** Active core prompt: Remote Config value when valid, otherwise the bundled [DEFAULT_CORE]. */
     val CORE: String
-        get() = runCatching { Firebase.remoteConfig.getString(REMOTE_KEY) }
-            .getOrNull()
-            ?.takeIf { it.length in MIN_REMOTE_CHARS..MAX_REMOTE_CHARS }
-            ?: DEFAULT_CORE
+        get() {
+            val ready = runCatching { FirebaseApp.getInstance() }.isSuccess
+            if (!ready) return DEFAULT_CORE
+            return runCatching { Firebase.remoteConfig.getString(REMOTE_KEY) }
+                .getOrNull()
+                ?.takeIf { it.length in MIN_REMOTE_CHARS..MAX_REMOTE_CHARS }
+                ?: DEFAULT_CORE
+        }
 
     /** Call once at startup. Fetches at most every 12h; failures keep the bundled default. */
-    fun initialize() {
-        try {
+    fun initialize(context: Context? = null) {
+        val ready = runCatching {
+            if (context != null) FirebaseApp.getApps(context.applicationContext ?: context).isNotEmpty()
+            else {
+                FirebaseApp.getInstance()
+                true
+            }
+        }.getOrDefault(false)
+        if (!ready) return
+
+        runCatching {
             val rc = Firebase.remoteConfig
             rc.setConfigSettingsAsync(remoteConfigSettings { minimumFetchIntervalInSeconds = FETCH_INTERVAL_SECONDS })
             rc.setDefaultsAsync(mapOf(REMOTE_KEY to DEFAULT_CORE))
             rc.fetchAndActivate().addOnFailureListener {
                 CrashlyticsReporter.recordNonFatal("symphony_remote_config", it)
             }
-        } catch (e: Exception) {
-            CrashlyticsReporter.recordNonFatal("symphony_remote_config", e)
+        }.onFailure { err ->
+            CrashlyticsReporter.recordNonFatal("symphony_remote_config", err)
         }
     }
 

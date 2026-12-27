@@ -26,23 +26,21 @@ object CrashlyticsReporter {
             crashlytics.setCustomKey("build_type", BuildConfig.BUILD_TYPE)
             crashlytics.setCustomKey("app_version", BuildConfig.VERSION_NAME)
             crashlytics.setCustomKey("version_code", BuildConfig.VERSION_CODE)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             AppLog.w(TAG, "Unable to initialize Firebase Crashlytics", e)
         }
     }
 
     fun recordNonFatal(sourceTag: String, throwable: Throwable, detail: String? = null) {
+        if (runCatching { FirebaseApp.getInstance() }.isFailure) return
         try {
-            FirebaseApp.getInstance()
             val crashlytics = FirebaseCrashlytics.getInstance()
             crashlytics.setCustomKey("last_error_source", sourceTag.take(64))
             if (!detail.isNullOrBlank()) {
                 crashlytics.log("[$sourceTag] ${LogSanitizer.sanitize(detail, 180)}")
             }
             crashlytics.recordException(LogSanitizer.sanitizedCopy(throwable))
-        } catch (_: IllegalStateException) {
-            // FirebaseApp is not initialized (e.g., unit tests or missing google-services.json)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             AppLog.w(TAG, "Unable to record non-fatal error to Crashlytics", e)
         }
     }

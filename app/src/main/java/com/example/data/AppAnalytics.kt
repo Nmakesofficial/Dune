@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import android.os.Bundle
 import com.example.model.ReplyMode
+import com.google.firebase.FirebaseApp
 import com.google.firebase.analytics.FirebaseAnalytics
 
 /**
@@ -34,7 +35,13 @@ object AppAnalytics {
         private set
 
     fun init(context: Context) {
-        install(FirebaseSink(context.applicationContext))
+        val appContext = context.applicationContext ?: context
+        val hasFirebase = runCatching { FirebaseApp.getApps(appContext).isNotEmpty() }.getOrDefault(false)
+        if (!hasFirebase) {
+            install(null)
+            return
+        }
+        install(FirebaseSink(appContext))
     }
 
     internal fun install(newSink: Sink?) {

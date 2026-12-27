@@ -51,7 +51,7 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         CrashlyticsReporter.configure(this)
         AppAnalytics.init(this)
-        SymphonyPrompt.initialize()
+        SymphonyPrompt.initialize(this)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)

@@ -643,6 +643,7 @@ fun ComposerControlsPopup(
                     { BreadIcon(tint = it, modifier = Modifier.size(22.dp)) }, onOpenAiTask)
             }
         }
+        }
     }
 }
 

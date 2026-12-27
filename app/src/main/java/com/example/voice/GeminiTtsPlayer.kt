@@ -9,6 +9,7 @@ import com.example.security.AppLog
 import com.example.data.GeminiAiService
 import com.example.data.GeminiRateLimiterRegistry
 import com.example.security.CrashlyticsReporter
+import com.example.model.VoicePace
 import com.example.model.VoicePreset
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
@@ -52,16 +53,20 @@ class GeminiTtsPlayer(context: Context) {
 
     private val appContext = context.applicationContext ?: context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val audioLock = Any()
 
     private var activeJob: Job? = null
+    @Volatile private var stopRequested = false
     @Volatile private var activeTrack: AudioTrack? = null
     @Volatile private var activeMediaPlayer: MediaPlayer? = null
+    @Volatile private var activeMediaLatch: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
     @OptIn(PublicPreviewAPI::class)
     fun speak(
         text: String,
         languageTag: String,
         preset: VoicePreset,
+        pace: VoicePace = VoicePace.NORMAL,
         onComplete: () -> Unit,
         onFallbackToDeviceTts: (reason: String) -> Unit
     ) {
@@ -72,30 +77,36 @@ class GeminiTtsPlayer(context: Context) {
             return
         }
 
-        val toneCue = when (preset) {
+        val baseCue = when (preset) {
             VoicePreset.WARM -> "warm, friendly, natural"
             VoicePreset.CLEAR -> "crisp, articulate, balanced"
-            VoicePreset.CALM -> "calm, soothing, slightly slower"
+            VoicePreset.CALM -> "calm, soothing, gentle"
             VoicePreset.DEEP -> "deep, steady, grounded"
         }
+        val paceCue = when (pace) {
+            VoicePace.SLOW -> "slow, unhurried pace"
+            VoicePace.NORMAL -> "natural pace"
+            VoicePace.FAST -> "brisk, lively pace"
+        }
+        val toneCue = "$baseCue, $paceCue"
         val ttsLocale = when {
             languageTag.startsWith("ar", ignoreCase = true) -> "ar-XA"
             languageTag.startsWith("zh", ignoreCase = true) -> "cmn-CN"
             else -> languageTag
         }
-        val requestModel = Firebase.ai.generativeModel(
-            modelName = GeminiAiService.MODEL_TTS,
-            generationConfig = generationConfig {
-                responseModalities = listOf(ResponseModality.AUDIO)
-                speechConfig = SpeechConfig(
-                    voice = Voice("Kore"),
-                    languageCode = ttsLocale
-                )
-            }
-        )
-
+        stopRequested = false
         activeJob = scope.launch {
             try {
+                val requestModel = Firebase.ai.generativeModel(
+                    modelName = GeminiAiService.MODEL_TTS,
+                    generationConfig = generationConfig {
+                        responseModalities = listOf(ResponseModality.AUDIO)
+                        speechConfig = SpeechConfig(
+                            voice = Voice("Kore"),
+                            languageCode = ttsLocale
+                        )
+                    }
+                )
                 GeminiRateLimiterRegistry.getInstance(appContext).acquireOrThrow(
                     GeminiRateLimiterRegistry.currentUserKey()
                 )
@@ -113,9 +124,10 @@ class GeminiTtsPlayer(context: Context) {
                         ?.firstOrNull { it.mimeType.startsWith("audio/", ignoreCase = true) && it.inlineData.isNotEmpty() }
                 }
 
+                if (stopRequested || !isActive) return@launch
                 if (audioPart == null) {
                     AppLog.w(TAG, "Gemini TTS returned no audio inline data; falling back to device TTS.")
-                    withContext(Dispatchers.Main) { onFallbackToDeviceTts("Neural TTS unavailable") }
+                    withContext(Dispatchers.Main) { runCatching { onFallbackToDeviceTts("Neural TTS unavailable") } }
                     return@launch
                 }
 
@@ -149,48 +161,72 @@ class GeminiTtsPlayer(context: Context) {
             ?.takeIf { it in 8_000..48_000 }
 
     private fun playPcmBytes(pcm: ByteArray, sampleRate: Int) {
-        val minBuf = AudioTrack.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(4096)
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
+        if (stopRequested || pcm.isEmpty()) return
+        val safeRate = sampleRate.coerceIn(8_000, 48_000)
+        val rawMinBuf = runCatching {
+            AudioTrack.getMinBufferSize(
+                safeRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
             )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(minBuf)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-        activeTrack = track
+        }.getOrDefault(-1)
+        val minBuf = if (rawMinBuf > 0) rawMinBuf.coerceAtLeast(4096) else maxOf((safeRate / 10) * 2, 4096)
+        val track = runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(safeRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(minBuf)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        }.getOrNull() ?: return
+
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            runCatching { track.release() }
+            return
+        }
+        synchronized(audioLock) {
+            if (stopRequested) {
+                runCatching { track.release() }
+                return
+            }
+            activeTrack = track
+        }
         try {
-            track.play()
+            runCatching { track.play() }.onFailure { return }
             var offset = 0
-            while (offset < pcm.size && activeTrack === track) {
+            while (offset < pcm.size && !stopRequested && activeTrack === track) {
                 val chunk = (pcm.size - offset).coerceAtMost(minBuf)
-                val written = track.write(pcm, offset, chunk)
+                val written = runCatching { track.write(pcm, offset, chunk) }.getOrDefault(-1)
                 if (written <= 0) break
                 offset += written
             }
-            if (activeTrack === track) {
+            if (!stopRequested && activeTrack === track) {
                 runCatching { track.stop() }
             }
         } finally {
-            runCatching { track.release() }
-            if (activeTrack === track) activeTrack = null
+            synchronized(audioLock) {
+                if (activeTrack === track) {
+                    activeTrack = null
+                }
+                runCatching { track.stop() }
+                runCatching { track.release() }
+            }
         }
     }
 
     private suspend fun playContainerAudio(bytes: ByteArray, mimeType: String) {
+        if (stopRequested || bytes.isEmpty()) return
         val ext = when {
             mimeType.contains("wav") -> "wav"
             mimeType.contains("mpeg") || mimeType.contains("mp3") -> "mp3"
@@ -198,56 +234,73 @@ class GeminiTtsPlayer(context: Context) {
             else -> "audio"
         }
         val tmp = File(appContext.cacheDir, "dune_tts_tmp.$ext")
-        FileOutputStream(tmp).use { it.write(bytes) }
+        runCatching { FileOutputStream(tmp).use { it.write(bytes) } }.onFailure { return }
         val latch = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val player = MediaPlayer().apply {
-            setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            setDataSource(tmp.absolutePath)
-            setOnCompletionListener { latch.complete(Unit) }
-            setOnErrorListener { _, _, _ ->
-                latch.complete(Unit)
-                true
+        val player = runCatching {
+            MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                setDataSource(tmp.absolutePath)
+                setOnCompletionListener { latch.complete(Unit) }
+                setOnErrorListener { _, _, _ ->
+                    latch.complete(Unit)
+                    true
+                }
+                prepare()
             }
-            prepare()
-            start()
+        }.getOrNull() ?: run {
+            runCatching { tmp.delete() }
+            return
         }
-        activeMediaPlayer = player
+        synchronized(audioLock) {
+            if (stopRequested) {
+                runCatching { player.release() }
+                runCatching { tmp.delete() }
+                return
+            }
+            activeMediaPlayer = player
+            activeMediaLatch = latch
+        }
         try {
+            runCatching { player.start() }.onFailure { return }
             latch.await()
         } finally {
-            runCatching {
-                if (player.isPlaying) player.stop()
-                player.release()
+            synchronized(audioLock) {
+                if (activeMediaPlayer === player) activeMediaPlayer = null
+                if (activeMediaLatch === latch) activeMediaLatch = null
+                runCatching {
+                    if (player.isPlaying) player.stop()
+                }
+                runCatching { player.release() }
             }
-            if (activeMediaPlayer === player) activeMediaPlayer = null
             runCatching { tmp.delete() }
         }
     }
 
     fun stop() {
+        stopRequested = true
         activeJob?.cancel()
         activeJob = null
-        val track = activeTrack
-        activeTrack = null
-        if (track != null) {
-            runCatching {
-                track.pause()
-                track.flush()
-                track.stop()
-                track.release()
+        // Pause/stop playback without releasing from the wrong thread; the IO finally block owns release().
+        synchronized(audioLock) {
+            activeTrack?.let { track ->
+                runCatching {
+                    if (track.state == AudioTrack.STATE_INITIALIZED) {
+                        track.pause()
+                        track.flush()
+                        track.stop()
+                    }
+                }
             }
-        }
-        val mp = activeMediaPlayer
-        activeMediaPlayer = null
-        if (mp != null) {
-            runCatching {
-                if (mp.isPlaying) mp.stop()
-                mp.release()
+            activeMediaLatch?.complete(Unit)
+            activeMediaPlayer?.let { mp ->
+                runCatching {
+                    if (mp.isPlaying) mp.stop()
+                }
             }
         }
     }

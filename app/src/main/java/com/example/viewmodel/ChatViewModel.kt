@@ -31,6 +31,8 @@ import com.example.data.InputTooLargeException
 import com.example.data.MapsConnectorService
 import com.example.data.MarketDataService
 import com.example.data.NotebookFormatConverter
+import com.example.data.PartialStreamException
+import com.example.service.GenerationKeepAliveService
 import com.example.data.PreferencesRepository
 import com.example.data.SavedAiTaskData
 import com.example.data.SavedConnectorMetadata
@@ -80,12 +82,14 @@ import com.example.model.SystemVoiceOption
 import com.example.model.TrainingDataPrefs
 import com.example.model.VoicePreset
 import com.example.model.VoiceSessionState
+import com.example.model.GmailInboxWidgetData
 import com.example.model.WishlistItem
 import org.json.JSONObject
 import com.example.ui.theme.detectLanguagesInText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.FlowPreview
@@ -387,7 +391,81 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         } else if (turningOn && connectorId == WorkspaceConnector.COLAB_MCP.id) {
             ensureGoogleWorkspaceAuthorized(scope = WorkspaceAuthScope.COLAB_ONLY, silentOnly = false)
         } else if (turningOn && (connectorId == WorkspaceConnector.GMAIL.id || connectorId == WorkspaceConnector.DOCS.id || connectorId == WorkspaceConnector.SHEETS.id)) {
-            ensureGoogleTasksAuthorized(silentOnly = true)
+            ensureGoogleTasksAuthorized(silentOnly = false)
+        }
+    }
+
+    /**
+     * One-click OAuth toggle for the on-screen connectors sheet.
+     * - If the service isn't authorized yet, enables it in chat and immediately starts Play Services OAuth.
+     * - If already authorized, toggles it on/off in the current chat without re-prompting OAuth.
+     */
+    fun connectOneClickConnector(connector: WorkspaceConnector) {
+        val state = _uiState.value
+        val isAr = state.preferences.language == AppLanguage.ARABIC
+        val isActive = connector.id in state.activeConnectorIds
+        when (connector) {
+            WorkspaceConnector.DRIVE -> {
+                if (state.isGoogleWorkspaceAuthorized) {
+                    mutateActiveConnectors { current ->
+                        if (isActive) current - connector.id else current + connector.id
+                    }
+                } else {
+                    mutateActiveConnectors { it + connector.id }
+                    ensureGoogleWorkspaceAuthorized(
+                        scope = WorkspaceAuthScope.DRIVE_ONLY,
+                        silentOnly = false
+                    ) {
+                        _uiState.update {
+                            it.copy(
+                                statusBannerMessage = if (isAr) "تم ربط Google Drive" else "Google Drive connected"
+                            )
+                        }
+                    }
+                }
+            }
+            WorkspaceConnector.COLAB_MCP -> {
+                if (GoogleWorkspaceAuthManager.getValidCachedColabToken() != null) {
+                    mutateActiveConnectors { current ->
+                        if (isActive) current - connector.id else current + connector.id
+                    }
+                } else {
+                    mutateActiveConnectors { it + connector.id }
+                    ensureGoogleWorkspaceAuthorized(
+                        scope = WorkspaceAuthScope.COLAB_ONLY,
+                        silentOnly = false
+                    ) {
+                        _uiState.update {
+                            it.copy(
+                                statusBannerMessage = if (isAr) "تم ربط Google Colab MCP" else "Google Colab MCP connected"
+                            )
+                        }
+                    }
+                }
+            }
+            WorkspaceConnector.GMAIL,
+            WorkspaceConnector.DOCS,
+            WorkspaceConnector.SHEETS -> {
+                if (state.aiTaskState.isGoogleTaskAuthorized) {
+                    mutateActiveConnectors { current ->
+                        if (isActive) current - connector.id else current + connector.id
+                    }
+                } else {
+                    mutateActiveConnectors { it + connector.id }
+                    ensureGoogleTasksAuthorized(silentOnly = false) {
+                        _uiState.update {
+                            it.copy(
+                                statusBannerMessage = if (isAr) {
+                                    "تم ربط Gmail وDocs وSheets بنجاح"
+                                } else {
+                                    "Gmail, Docs & Sheets connected"
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            else -> toggleConnector(connector.id)
         }
     }
 
@@ -483,6 +561,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     updateAiTaskState {
                         it.copy(isBusy = false, errorMessage = outcome.message)
                     }
+                    _uiState.update { it.copy(statusBannerMessage = outcome.message) }
                 }
             }
             return
@@ -589,6 +668,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         updateAiTaskState {
                             it.copy(isBusy = false, errorMessage = outcome.message)
                         }
+                        _uiState.update { it.copy(statusBannerMessage = outcome.message) }
                     }
                 }
             }
@@ -1200,10 +1280,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val item = _uiState.value.connectorsState.customConnectors.firstOrNull { it.id == connectorId } ?: return
         val toolsList = item.tools.take(8).joinToString(", ") { it.name }.ifBlank { "none listed yet" }
         val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
-        val prompt = if (isAr) {
-            "استخدم الرابط المخصص '${item.name}' (${item.runtime.label}، ${item.protocol.label}) المتاح بالأدوات: $toolsList لمساعدتي في إدارة تطبيقي."
-        } else {
-            "Help me work with my custom ${item.runtime.label} connector '${item.name}' (${item.protocol.label}). Available tools: $toolsList."
+        val prompt = buildString {
+            append("Help me work with my custom ${item.runtime.label} connector '${item.name}' (${item.protocol.label}). Available tools: $toolsList.")
+            if (isAr) append(" Reply in Arabic.")
         }
         sendConnectorPromptToChat(ConnectorHubTab.CUSTOM, prompt)
     }
@@ -1534,20 +1613,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun askAiToBuildWebsiteMcp(siteName: String, goal: String) {
         val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
-        val cleanName = siteName.trim().ifBlank { if (isAr) "موقعي" else "my website" }
+        val cleanName = siteName.trim().ifBlank { "my website" }
         val cleanGoal = goal.trim()
-        val prompt = if (isAr) {
-            buildString {
-                append("ابنِ موقع ويب كاملاً باسم \"$cleanName\" مع خادم MCP مدمج (/mcp) على Cloudflare Workers ")
-                append("يدعم المصادقة عبر Bearer Token وأدوات تعديل العنوان والأقسام والصفحات مباشرة من الذكاء الاصطناعي.")
-                if (cleanGoal.isNotEmpty()) append("\nالهدف: $cleanGoal")
-            }
-        } else {
-            buildString {
-                append("Build a complete website named \"$cleanName\" with a built-in Cloudflare Worker MCP server (`/mcp`) ")
-                append("protected by Bearer token auth and tools to inspect and update hero, sections, and pages directly from AI.")
-                if (cleanGoal.isNotEmpty()) append("\nGoal: $cleanGoal")
-            }
+        val prompt = buildString {
+            append("Build a complete website named \"$cleanName\" with a built-in Cloudflare Worker MCP server (`/mcp`) ")
+            append("protected by Bearer token auth and tools to inspect and update hero, sections, and pages directly from AI.")
+            if (cleanGoal.isNotEmpty()) append("\nGoal: $cleanGoal")
+            if (isAr) append(" Reply in Arabic.")
         }
         mutateActiveConnectors { it + WorkspaceConnector.WEBSITE_MCP.id }
         _uiState.update {
@@ -1735,10 +1807,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun manageWebsiteInChat(site: WebsiteMcpSite) {
         val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
-        val prompt = if (isAr) {
-            "أريد إدارة موقعي \"${site.name}\" بالذكاء الاصطناعي. اعرض لي محتواه الحالي أولاً ثم اسألني ماذا أريد تغييره."
-        } else {
-            "I want to manage my website \"${site.name}\" with AI. Show me its current content first, then ask what I want to change."
+        val prompt = buildString {
+            append("I want to manage my website \"${site.name}\" with AI. Show me its current content first, then ask what I want to change.")
+            if (isAr) append(" Reply in Arabic.")
         }
         mutateActiveConnectors { it + WorkspaceConnector.WEBSITE_MCP.id }
         _uiState.update {
@@ -2512,17 +2583,28 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (state.isGenerating) return
         val messages = state.activeMessages
-        if (messages.lastOrNull()?.takeIf { it.isFailed }?.id != messageId) return
-        val userMessage = messages.lastOrNull { it.role == ChatRole.USER } ?: return
-        val options = turnOptions.remove(messageId) ?: return
+        val targetIndex = messages.indexOfFirst { it.id == messageId && it.role == ChatRole.ASSISTANT }
+        if (targetIndex < 0) return
+        val targetMessage = messages[targetIndex]
+        val userMessage = messages.subList(0, targetIndex).lastOrNull { it.role == ChatRole.USER } ?: return
+        val options = turnOptions.remove(messageId) ?: TurnOptions(
+            thinking = targetMessage.wasThinkingMode || state.isThinkingEnabled,
+            agent = targetMessage.replyMode == ReplyMode.DEV_AGENT || state.isAgentModeEnabled,
+            createImage = targetMessage.replyMode == ReplyMode.IMAGE_GEN || state.isCreateImageMode,
+            mode = targetMessage.replyMode,
+            isVoiceTurn = false
+        )
+        // Drop the assistant reply being retried (and anything after it if retrying an earlier turn)
+        val userIndex = messages.indexOfFirst { it.id == userMessage.id }
+        val keepMessages = if (userIndex >= 0) messages.subList(0, userIndex + 1) else messages.filterNot { it.id == messageId }
         _uiState.update { current ->
             if (current.isGhostMode) {
-                current.copy(ghostMessages = current.ghostMessages.filterNot { it.id == messageId })
+                current.copy(ghostMessages = keepMessages)
             } else {
                 current.copy(
                     sessions = current.sessions.map { s ->
                         if (s.id == current.activeSessionId) {
-                            s.copy(messages = s.messages.filterNot { it.id == messageId })
+                            s.copy(messages = keepMessages)
                         } else s
                     }
                 )
@@ -2541,6 +2623,59 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    /**
+     * Edits a previously sent user message in-place, trims replies after it so the conversation
+     * stays coherent, and immediately re-sends the updated prompt with its original attachments.
+     */
+    fun editAndResendUserMessage(userMessageId: String, newText: String) {
+        val trimmed = newText.trim()
+        val state = _uiState.value
+        if (state.isGenerating) return
+        val messages = state.activeMessages
+        val userIndex = messages.indexOfFirst { it.id == userMessageId && it.role == ChatRole.USER }
+        if (userIndex < 0) return
+        val original = messages[userIndex]
+        if (trimmed.isEmpty() && original.allImageUris.isEmpty() && original.attachedFiles.isEmpty()) return
+
+        val updatedUserMessage = original.copy(
+            text = trimmed,
+            timestampMillis = System.currentTimeMillis(),
+            detectedLanguages = detectLanguagesInText(trimmed)
+        )
+        val trimmedHistory = messages.subList(0, userIndex) + updatedUserMessage
+        _uiState.update { current ->
+            if (current.isGhostMode) {
+                current.copy(ghostMessages = trimmedHistory)
+            } else {
+                current.copy(
+                    sessions = current.sessions.map { s ->
+                        if (s.id == current.activeSessionId) {
+                            s.copy(messages = trimmedHistory, updatedAtMillis = updatedUserMessage.timestampMillis)
+                        } else s
+                    }
+                )
+            }
+        }
+        val options = TurnOptions(
+            thinking = state.isThinkingEnabled,
+            agent = state.isAgentModeEnabled || original.replyMode == ReplyMode.DEV_AGENT,
+            createImage = state.isCreateImageMode || original.replyMode == ReplyMode.IMAGE_GEN,
+            mode = original.replyMode,
+            isVoiceTurn = false
+        )
+        sendMessageInternal(
+            text = trimmed,
+            imageUris = original.allImageUris,
+            attachedFiles = original.attachedFiles,
+            modeOverride = original.replyMode,
+            isVoiceTurn = false,
+            onReplyReady = null,
+            clearComposer = false,
+            retryOf = updatedUserMessage,
+            retryOptions = options
+        )
+    }
+
     fun sendQuickModeSample(mode: ReplyMode, prompt: String) {
         if (_uiState.value.isGenerating) return
         _uiState.update { it.copy(replyMode = mode) }
@@ -2555,21 +2690,60 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopGenerating() {
         val activeStreamId = _uiState.value.streamingMessageId
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val stoppedNote = if (isAr) "تم إيقاف الرد." else "Generation stopped."
         replyJob?.cancel()
         replyJob = null
+        GenerationKeepAliveService.onStopRequested = null
+        GenerationKeepAliveService.stop(getApplication())
         _uiState.update { state ->
             val clearLive: (ChatMessage) -> ChatMessage = { msg ->
-                if (msg.id == activeStreamId && msg.liveEditingStep != null) {
+                if (msg.id == activeStreamId) {
+                    val preserved = msg.text.trimEnd()
+                    val nextText = if (preserved.isNotEmpty()) {
+                        preserved
+                    } else {
+                        "> [!NOTE]\n> $stoppedNote"
+                    }
+                    msg.copy(
+                        text = nextText,
+                        liveEditingStep = null,
+                        isFailed = true
+                    )
+                } else if (msg.liveEditingStep != null) {
                     msg.copy(liveEditingStep = null)
                 } else {
                     msg
                 }
             }
+            val nextGhost = state.ghostMessages.map(clearLive)
+            val nextSessions = state.sessions.map { s ->
+                if (s.id == state.activeSessionId) s.copy(messages = s.messages.map(clearLive)) else s
+            }
+            // If generation stopped before any assistant bubble was inserted, insert a retryable stopped bubble
+            val hadAssistantBubble = activeStreamId != null && (
+                (state.isGhostMode && nextGhost.any { it.id == activeStreamId }) ||
+                    (!state.isGhostMode && nextSessions.firstOrNull { it.id == state.activeSessionId }?.messages?.any { it.id == activeStreamId } == true)
+                )
+            val fallbackStopped = if (!hadAssistantBubble && state.isGenerating) {
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    role = ChatRole.ASSISTANT,
+                    text = "> [!NOTE]\n> $stoppedNote",
+                    headerTitle = if (isAr) "تم الإيقاف" else "Stopped",
+                    timestampMillis = System.currentTimeMillis(),
+                    isArabicReply = isAr,
+                    isFailed = true
+                )
+            } else null
+
             state.copy(
-                ghostMessages = state.ghostMessages.map(clearLive),
-                sessions = state.sessions.map { s ->
-                    if (s.id == state.activeSessionId) s.copy(messages = s.messages.map(clearLive)) else s
-                },
+                ghostMessages = if (state.isGhostMode && fallbackStopped != null) nextGhost + fallbackStopped else nextGhost,
+                sessions = if (!state.isGhostMode && fallbackStopped != null) {
+                    nextSessions.map { s ->
+                        if (s.id == state.activeSessionId) s.copy(messages = s.messages + fallbackStopped) else s
+                    }
+                } else nextSessions,
                 isGenerating = false,
                 streamingMessageId = null
             )
@@ -2759,6 +2933,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             TurnOptions(thinkingActive, agentActive, createImageActive, activeMode, isVoiceTurn)
         var insertedLiveBubble = false
 
+        var inlineGmailWidget: GmailInboxWidgetData? = null
+
         fun upsertLiveStreamText(accumulated: String) {
             if (accumulated.isEmpty()) return
             val ts = System.currentTimeMillis()
@@ -2778,7 +2954,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         isArabicReply = liveIsArabic,
                         detectedLanguages = detectLanguagesInText(accumulated),
                         wasThinkingMode = thinkingActive,
-                        replyMode = activeMode
+                        replyMode = activeMode,
+                        gmailInboxWidget = inlineGmailWidget
                     )
                     if (isGhost) {
                         state.copy(
@@ -2797,7 +2974,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 } else {
                     val patch: (ChatMessage) -> ChatMessage = { msg ->
-                        if (msg.id == assistantMsgId) msg.copy(text = accumulated, isArabicReply = liveIsArabic) else msg
+                        if (msg.id == assistantMsgId) {
+                            msg.copy(
+                                text = accumulated,
+                                isArabicReply = liveIsArabic,
+                                gmailInboxWidget = inlineGmailWidget ?: msg.gmailInboxWidget
+                            )
+                        } else msg
                     }
                     if (isGhost) {
                         state.copy(ghostMessages = state.ghostMessages.map(patch))
@@ -2838,11 +3021,74 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             null
         }
 
+        val wantsGmailInbox = isEmailInboxQuery(text) && (
+            WorkspaceConnector.GMAIL in currentState.activeConnectors ||
+                currentState.aiTaskState.isGoogleTaskAuthorized
+            )
+
         replyJob?.cancel()
+        val isArStart = containsArabic(text) || prefs.language == AppLanguage.ARABIC
+        GenerationKeepAliveService.onStopRequested = { stopGenerating() }
+        GenerationKeepAliveService.start(
+            context = getApplication(),
+            isArabic = isArStart
+        )
         replyJob = viewModelScope.launch {
             try {
+                var promptForModel = text
+                if (wantsGmailInbox) {
+                    val gmailToken = GoogleWorkspaceAuthManager.getValidCachedTaskToken()
+                    if (gmailToken != null) {
+                        val isArQuery = containsArabic(text) || prefs.language == AppLanguage.ARABIC
+                        val emailsDeferred = async {
+                            try {
+                                workspaceTaskService.listRecentEmails(accessToken = gmailToken, maxResults = 6)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                        val unreadDeferred = async {
+                            try {
+                                workspaceTaskService.getInboxUnreadCount(accessToken = gmailToken)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Exception) {
+                                0
+                            }
+                        }
+                        val emails = emailsDeferred.await()
+                        val unread = unreadDeferred.await()
+                        if (emails != null) {
+                            inlineGmailWidget = GmailInboxWidgetData(
+                                unreadCount = unread,
+                                emails = emails,
+                                isArabic = isArQuery
+                            )
+                            updateAiTaskState { it.copy(recentEmails = emails, isGoogleTaskAuthorized = true) }
+                            val digest = if (emails.isEmpty()) {
+                                "Inbox is currently empty."
+                            } else {
+                                emails.take(6).joinToString("\n") { e ->
+                                    "- From: ${e.from} | Subject: ${e.subject} | Snippet: ${e.snippet.take(140)}"
+                                }
+                            }
+                            promptForModel = buildString {
+                                append(text)
+                                append("\n\n[Live Gmail Inbox Context — Unread: ")
+                                append(unread)
+                                append(". An inline Inbox widget card is already rendered above your reply, so keep your text answer concise and directly helpful.]\n")
+                                append(digest)
+                            }
+                        }
+                    } else if (WorkspaceConnector.GMAIL in currentState.activeConnectors) {
+                        ensureGoogleTasksAuthorized(silentOnly = false)
+                    }
+                }
+
                 val reply = replyRepository.generateReply(
-                    userText = text,
+                    userText = promptForModel,
                     hasImage = imageUris.isNotEmpty(),
                     imageCount = imageUris.size,
                     imageUris = imageUris,
@@ -2881,7 +3127,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     wasThinkingMode = thinkingActive || reply.thinkingNotes != null,
                     thinkingNotes = reply.thinkingNotes,
                     replyMode = reply.replyMode,
-                    liveEditingStep = liveSteps.firstOrNull()
+                    liveEditingStep = liveSteps.firstOrNull(),
+                    gmailInboxWidget = inlineGmailWidget
                 )
 
                 val fullText = reply.text
@@ -2999,7 +3246,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     generatedFiles = reply.generatedFiles,
                     shoppingResults = reply.shoppingResults,
                     sellerListing = reply.sellerListing,
-                    knowledgePanel = reply.knowledgePanel
+                    knowledgePanel = reply.knowledgePanel,
+                    gmailInboxWidget = inlineGmailWidget
                 )
                 val replaceExisting = hasTextToStream || insertedLiveBubble
                 _uiState.update { state ->
@@ -3064,6 +3312,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 onReplyReady?.invoke(assistantMessage)
+            } catch (e: PartialStreamException) {
+                AppLog.w("ChatViewModel", "Long stream interrupted after partial output (${e.partialText.length} chars)", e)
+                val isAr = containsArabic(text) || prefs.language == AppLanguage.ARABIC
+                val note = if (isAr) {
+                    "توقف الاتصال أثناء البناء. تم حفظ ما وصل حتى الآن — اضغط إعادة المحاولة."
+                } else {
+                    "Connection interrupted during generation. Partial output was kept — tap Retry to run again."
+                }
+                val preservedText = e.partialText + "\n\n> [!WARNING]\n> $note"
+                publishErrorAssistantMessage(
+                    assistantMsgId = assistantMsgId,
+                    insertedLiveBubble = insertedLiveBubble,
+                    isGhost = isGhost,
+                    targetSessionId = targetSessionId,
+                    isArabic = isAr,
+                    isVoiceTurn = isVoiceTurn,
+                    errorDetail = note,
+                    customBodyOverride = preservedText
+                )
             } catch (e: TimeoutCancellationException) {
                 AppLog.e("ChatViewModel", "Gemini generation timed out after fallback", e)
                 AppAnalytics.errorOccurred(AppError.TIMEOUT)
@@ -3110,6 +3377,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     isVoiceTurn = isVoiceTurn,
                     errorDetail = detail
                 )
+            } finally {
+                if (replyJob?.isActive != true) {
+                    GenerationKeepAliveService.onStopRequested = null
+                    GenerationKeepAliveService.stop(getApplication())
+                }
             }
         }
     }
@@ -3121,10 +3393,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         targetSessionId: String?,
         isArabic: Boolean,
         isVoiceTurn: Boolean,
-        errorDetail: String
+        errorDetail: String,
+        customBodyOverride: String? = null
     ) {
         val ts = System.currentTimeMillis()
-        val formatted = if (isArabic) {
+        val formatted = customBodyOverride ?: if (isArabic) {
             "> [!WARNING]\n> **تعذّر إكمال الطلب**\n>\n> $errorDetail"
         } else {
             "> [!WARNING]\n> **Request failed**\n>\n> $errorDetail"
@@ -3336,15 +3609,39 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setVoicePace(pace: com.example.model.VoicePace) {
+        viewModelScope.launch {
+            preferencesRepository.setVoicePace(pace)
+        }
+    }
+
     fun setSystemVoiceName(name: String) {
         viewModelScope.launch {
             preferencesRepository.setSystemVoiceName(name)
         }
     }
 
+    fun setVoiceLanguageAuto(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setVoiceLanguageAuto(enabled)
+        }
+    }
+
     fun setVoiceLanguage(language: AppLanguage) {
         viewModelScope.launch {
             preferencesRepository.setVoiceLanguage(language)
+        }
+    }
+
+    fun setDictationLanguageAuto(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setDictationLanguageAuto(enabled)
+        }
+    }
+
+    fun setDictationLanguage(language: AppLanguage) {
+        viewModelScope.launch {
+            preferencesRepository.setDictationLanguage(language)
         }
     }
 
@@ -3526,6 +3823,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             preferencesRepository.updateConnectedStore(name, platform, url)
         }
+    }
+
+    private fun isEmailInboxQuery(raw: String): Boolean {
+        val q = raw.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) return false
+        val englishMatches = listOf(
+            "inbox", "gmail", "my email", "my emails", "my mail", "unread email", "unread mail",
+            "new email", "new emails", "recent email", "recent emails", "latest email", "latest emails",
+            "check email", "check my email", "check mail", "any email", "any emails",
+            "summarize email", "summarize my email", "show email", "show emails", "read email",
+            "read my email", "did i get an email", "who emailed"
+        )
+        if (englishMatches.any { q.contains(it) }) return true
+        val arabicMatches = listOf(
+            "البريد الوارد", "بريدي", "بريدك", "ايميلاتي", "إيميلاتي", "رسائلي", "رسائل البريد",
+            "جيميل", "الايميل", "الإيميل", "الايميلات", "الإيميلات", "ايميل جديد", "إيميل جديد",
+            "شوف الايميل", "شوف الإيميل", "ملخص البريد", "فحص البريد"
+        )
+        return arabicMatches.any { q.contains(it) }
     }
 
     private companion object {

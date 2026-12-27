@@ -1,7 +1,10 @@
 package com.example.voice
 
+import android.Manifest
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -10,7 +13,9 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.core.content.ContextCompat
 import com.example.model.SystemVoiceOption
+import com.example.model.VoicePace
 import com.example.model.VoicePreset
 import java.util.Locale
 import java.util.UUID
@@ -38,15 +43,24 @@ class SpeechAssistant(
         val tagId: String?,
         val languageTag: String,
         val preset: VoicePreset,
+        val pace: VoicePace,
         val systemVoiceName: String
     )
 
-    private val appContext = context.applicationContext ?: context
+    private val appContext: Context = run {
+        var cur: Context = context
+        while (cur is ContextWrapper && cur.applicationContext == null) {
+            cur = cur.baseContext
+        }
+        cur.applicationContext ?: cur
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val geminiTtsPlayer = GeminiTtsPlayer(appContext)
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
     private var ttsReady = false
+    private var isReleased = false
+    private var recognitionSessionId = 0L
     private var pendingSpeech: PendingSpeech? = null
     private var activeUtteranceId: String? = null
     private var lastPartialText: String = ""
@@ -106,6 +120,7 @@ class SpeechAssistant(
                                 tagId = queued.tagId,
                                 languageTag = queued.languageTag,
                                 preset = queued.preset,
+                                pace = queued.pace,
                                 systemVoiceName = queued.systemVoiceName
                             )
                         }
@@ -157,100 +172,142 @@ class SpeechAssistant(
         SpeechRecognizer.isRecognitionAvailable(appContext)
     }.getOrDefault(false)
 
+    fun hasRecordAudioPermission(): Boolean = runCatching {
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
     fun startListening(languageTag: String = "en-US") {
         mainHandler.post {
+            if (isReleased) return@post
             mainHandler.removeCallbacks(fallbackFinalizeRunnable)
             lastPartialText = ""
             stopRequestedByUser = false
             deliveredFinalForTurn = false
 
-            if (!isRecognitionAvailable()) {
-                onError(SpeechRecognizer.ERROR_CLIENT)
+            if (!hasRecordAudioPermission()) {
+                runCatching { onError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) }
                 return@post
             }
-            stopSpeaking()
+            if (!isRecognitionAvailable()) {
+                runCatching { onError(SpeechRecognizer.ERROR_CLIENT) }
+                return@post
+            }
+            stopSpeaking(notifyListener = false)
             destroyRecognizer()
 
+            val sessionId = ++recognitionSessionId
             val recognizer = runCatching {
                 SpeechRecognizer.createSpeechRecognizer(appContext)
             }.getOrNull()
             if (recognizer == null) {
-                onError(SpeechRecognizer.ERROR_CLIENT)
+                runCatching { onError(SpeechRecognizer.ERROR_CLIENT) }
                 return@post
             }
 
-            recognizer.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) = Unit
-                override fun onBeginningOfSpeech() = Unit
+            runCatching {
+                recognizer.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) = Unit
+                    override fun onBeginningOfSpeech() = Unit
 
-                override fun onRmsChanged(rmsdB: Float) {
-                    val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                    onAmplitudeChanged(normalized)
-                }
-
-                override fun onBufferReceived(buffer: ByteArray?) = Unit
-
-                override fun onEndOfSpeech() {
-                    onAmplitudeChanged(0f)
-                }
-
-                override fun onError(error: Int) {
-                    mainHandler.removeCallbacks(fallbackFinalizeRunnable)
-                    onAmplitudeChanged(0f)
-                    val buffered = lastPartialText.trim()
-                    val wasManualStop = stopRequestedByUser
-                    stopRequestedByUser = false
-                    lastPartialText = ""
-
-                    // If the user spoke partial words and recognizer reports no-match/timeout on stop, rescue them!
-                    if (
-                        !deliveredFinalForTurn &&
-                        buffered.isNotEmpty() &&
-                        (error == SpeechRecognizer.ERROR_NO_MATCH ||
-                            error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
-                            wasManualStop)
-                    ) {
-                        deliveredFinalForTurn = true
-                        onFinalResult(buffered)
-                        return
-                    }
-                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-                        destroyRecognizer()
-                    }
-                    if (!deliveredFinalForTurn) {
-                        onError(error)
-                    }
-                }
-
-                override fun onResults(results: Bundle?) {
-                    mainHandler.removeCallbacks(fallbackFinalizeRunnable)
-                    onAmplitudeChanged(0f)
-                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    val best = matches?.firstOrNull()?.trim().orEmpty()
-                        .ifBlank { lastPartialText.trim() }
-                    stopRequestedByUser = false
-                    lastPartialText = ""
-                    if (!deliveredFinalForTurn) {
-                        if (best.isNotEmpty()) {
-                            deliveredFinalForTurn = true
-                            onFinalResult(best)
-                        } else {
-                            onListeningStopped()
+                    override fun onRmsChanged(rmsdB: Float) {
+                        if (isReleased || sessionId != recognitionSessionId) return
+                        val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                        mainHandler.post {
+                            if (!isReleased && sessionId == recognitionSessionId) {
+                                runCatching { onAmplitudeChanged(normalized) }
+                            }
                         }
                     }
-                }
 
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    val partial = matches?.firstOrNull()?.trim().orEmpty()
-                    if (partial.isNotEmpty()) {
-                        lastPartialText = partial
-                        onPartialResult(partial)
+                    override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+                    override fun onEndOfSpeech() {
+                        mainHandler.post {
+                            if (!isReleased && sessionId == recognitionSessionId) {
+                                runCatching { onAmplitudeChanged(0f) }
+                            }
+                        }
                     }
-                }
 
-                override fun onEvent(eventType: Int, params: Bundle?) = Unit
-            })
+                    override fun onError(error: Int) {
+                        mainHandler.post {
+                            if (isReleased || sessionId != recognitionSessionId) return@post
+                            mainHandler.removeCallbacks(fallbackFinalizeRunnable)
+                            runCatching { onAmplitudeChanged(0f) }
+                            val buffered = lastPartialText.trim()
+                            val wasManualStop = stopRequestedByUser
+                            stopRequestedByUser = false
+                            lastPartialText = ""
+
+                            // If the user spoke partial words and recognizer reports no-match/timeout on stop, rescue them!
+                            if (
+                                !deliveredFinalForTurn &&
+                                buffered.isNotEmpty() &&
+                                (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                                    wasManualStop)
+                            ) {
+                                deliveredFinalForTurn = true
+                                runCatching { onFinalResult(buffered) }
+                                return@post
+                            }
+                            if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                                error == SpeechRecognizer.ERROR_CLIENT ||
+                                error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS
+                            ) {
+                                destroyRecognizer()
+                            }
+                            if (!deliveredFinalForTurn) {
+                                runCatching { onError(error) }
+                            }
+                        }
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        mainHandler.post {
+                            if (isReleased || sessionId != recognitionSessionId) return@post
+                            mainHandler.removeCallbacks(fallbackFinalizeRunnable)
+                            runCatching { onAmplitudeChanged(0f) }
+                            val matches = runCatching {
+                                results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            }.getOrNull()
+                            val best = matches?.firstOrNull()?.trim().orEmpty()
+                                .ifBlank { lastPartialText.trim() }
+                            stopRequestedByUser = false
+                            lastPartialText = ""
+                            if (!deliveredFinalForTurn) {
+                                if (best.isNotEmpty()) {
+                                    deliveredFinalForTurn = true
+                                    runCatching { onFinalResult(best) }
+                                } else {
+                                    runCatching { onListeningStopped() }
+                                }
+                            }
+                        }
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        mainHandler.post {
+                            if (isReleased || sessionId != recognitionSessionId) return@post
+                            val matches = runCatching {
+                                partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            }.getOrNull()
+                            val partial = matches?.firstOrNull()?.trim().orEmpty()
+                            if (partial.isNotEmpty()) {
+                                lastPartialText = partial
+                                runCatching { onPartialResult(partial) }
+                            }
+                        }
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                })
+            }.onFailure {
+                runCatching { recognizer.destroy() }
+                runCatching { onError(SpeechRecognizer.ERROR_CLIENT) }
+                return@post
+            }
 
             val resolvedTag = languageTag.ifBlank { Locale.getDefault().toLanguageTag() }
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -271,7 +328,7 @@ class SpeechAssistant(
                 recognizer.startListening(intent)
             }.onFailure {
                 destroyRecognizer()
-                onError(SpeechRecognizer.ERROR_CLIENT)
+                runCatching { onError(SpeechRecognizer.ERROR_CLIENT) }
             }
         }
     }
@@ -298,14 +355,16 @@ class SpeechAssistant(
 
     fun cancelListening() {
         mainHandler.post {
+            recognitionSessionId++
             mainHandler.removeCallbacks(fallbackFinalizeRunnable)
             stopRequestedByUser = false
             lastPartialText = ""
             deliveredFinalForTurn = false
-            runCatching { speechRecognizer?.cancel() }
             destroyRecognizer()
-            onAmplitudeChanged(0f)
-            onListeningStopped()
+            if (!isReleased) {
+                runCatching { onAmplitudeChanged(0f) }
+                runCatching { onListeningStopped() }
+            }
         }
     }
 
@@ -330,6 +389,7 @@ class SpeechAssistant(
         tagId: String?,
         languageTag: String,
         preset: VoicePreset = VoicePreset.WARM,
+        pace: VoicePace = VoicePace.NORMAL,
         systemVoiceName: String = ""
     ) {
         if (text.isBlank()) {
@@ -342,8 +402,7 @@ class SpeechAssistant(
             return
         }
         val utteranceId = tagId ?: UUID.randomUUID().toString()
-        // When user uses Dune's default preset (no pinned local system TTS voice),
-        // route speech through Gemini neural TTS (gemini-2.5-flash-preview-tts) with device TTS fallback.
+        // Route speech through Gemini neural TTS with automatic offline fallback.
         if (systemVoiceName.isBlank()) {
             runCatching { textToSpeech?.stop() }
             pendingSpeech = null
@@ -352,6 +411,7 @@ class SpeechAssistant(
                 text = cleanText,
                 languageTag = languageTag,
                 preset = preset,
+                pace = pace,
                 onComplete = {
                     if (activeUtteranceId == utteranceId) {
                         activeUtteranceId = null
@@ -360,14 +420,14 @@ class SpeechAssistant(
                 },
                 onFallbackToDeviceTts = {
                     if (activeUtteranceId == utteranceId) {
-                        speakWithDeviceTts(cleanText, utteranceId, languageTag, preset, "")
+                        speakWithDeviceTts(cleanText, utteranceId, languageTag, preset, pace, "")
                     }
                 }
             )
             return
         }
         geminiTtsPlayer.stop()
-        speakWithDeviceTts(cleanText, utteranceId, languageTag, preset, systemVoiceName)
+        speakWithDeviceTts(cleanText, utteranceId, languageTag, preset, pace, systemVoiceName)
     }
 
     private fun speakWithDeviceTts(
@@ -375,10 +435,11 @@ class SpeechAssistant(
         utteranceId: String,
         languageTag: String,
         preset: VoicePreset,
+        pace: VoicePace,
         systemVoiceName: String
     ) {
         if (!ttsReady) {
-            pendingSpeech = PendingSpeech(cleanText, utteranceId, languageTag, preset, systemVoiceName)
+            pendingSpeech = PendingSpeech(cleanText, utteranceId, languageTag, preset, pace, systemVoiceName)
             return
         }
         val tts = textToSpeech
@@ -408,7 +469,7 @@ class SpeechAssistant(
                 }
             }
             tts.setPitch(preset.pitch)
-            tts.setSpeechRate(preset.speechRate)
+            tts.setSpeechRate((preset.speechRate * pace.rateMultiplier).coerceIn(0.65f, 1.5f))
             val result = tts.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
             if (result == TextToSpeech.ERROR) {
                 activeUtteranceId = null
@@ -423,7 +484,8 @@ class SpeechAssistant(
     fun testVoice(
         languageTag: String,
         preset: VoicePreset,
-        systemVoiceName: String,
+        pace: VoicePace = VoicePace.NORMAL,
+        systemVoiceName: String = "",
         sampleText: String
     ) {
         speak(
@@ -431,18 +493,21 @@ class SpeechAssistant(
             tagId = "voice_test_sample",
             languageTag = languageTag,
             preset = preset,
+            pace = pace,
             systemVoiceName = systemVoiceName
         )
     }
 
-    fun stopSpeaking() {
+    fun stopSpeaking(notifyListener: Boolean = true) {
         pendingSpeech = null
         val current = activeUtteranceId
         activeUtteranceId = null
         geminiTtsPlayer.stop()
         runCatching { textToSpeech?.stop() }
-        if (current != null) {
-            mainHandler.post { onTtsFinished(current) }
+        if (notifyListener && current != null && !isReleased) {
+            mainHandler.post {
+                if (!isReleased) runCatching { onTtsFinished(current) }
+            }
         }
     }
 
@@ -460,15 +525,18 @@ class SpeechAssistant(
         .trim()
 
     private fun destroyRecognizer() {
-        runCatching {
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-        }
+        val current = speechRecognizer
         speechRecognizer = null
+        if (current != null) {
+            runCatching { current.cancel() }
+            runCatching { current.destroy() }
+        }
     }
 
     fun release() {
         mainHandler.post {
+            isReleased = true
+            recognitionSessionId++
             mainHandler.removeCallbacks(fallbackFinalizeRunnable)
             pendingSpeech = null
             geminiTtsPlayer.release()

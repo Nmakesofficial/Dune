@@ -70,6 +70,7 @@ class GeminiChatReplyRepository(
         InputLimits.requireUserText(userText)
         val startedAt = System.currentTimeMillis()
         val isArabic = containsArabicScript(userText) ||
+            userText.contains("Reply in Arabic.", ignoreCase = true) ||
             (userText.isBlank() && voiceLanguageTag.startsWith("ar", ignoreCase = true))
         val detectedLangs = detectLanguagesInText(userText)
 
@@ -283,9 +284,9 @@ class GeminiChatReplyRepository(
                     systemPrompt = "$systemBase ROLE: senior polyglot software engineer. You ALWAYS build in the exact language and framework requested by the user (React/TSX, Next.js, Vue, Python, C++, C, Rust, Go, Kotlin, Java, Swift, Flutter, C#, SQL, etc.) and NEVER silently fall back to plain HTML. Always order `files` with the main source entry file first.",
                     promptContent = prompt,
                     schema = GeminiSchemas.devAgentSchema,
-                    maxTokens = 8192,
+                    maxTokens = 16384,
                     thinkingLevel = if (isThinkingEnabled) ThinkingLevel.MEDIUM else ThinkingLevel.LOW,
-                    primaryTimeoutMs = 45_000L
+                    primaryTimeoutMs = 150_000L
                 )
                 val (project, files) = GeminiSchemas.parseDevAgentProject(json, userText, isArabic)
                 val realSteps = buildList {
@@ -416,9 +417,9 @@ class GeminiChatReplyRepository(
                 val aiHistory = buildHistoryContents(history, excludeLastUser = true)
                 val promptText = buildString {
                     if (userText.isNotBlank()) append(userText)
-                    else if (videos.isNotEmpty() && bitmaps.isEmpty()) append(if (isArabic) "شاهد هذا الفيديو ولخّص أهم ما يحدث فيه بوضوح." else "Watch the attached video(s) and summarize what happens clearly.")
-                    else if (bitmaps.isNotEmpty()) append(if (isArabic) "صف هذه الصورة وحلّل أهم تفاصيلها بوضوح." else "Describe and analyze the attached image(s) clearly.")
-                    else if (attachedFileNames.isNotEmpty()) append(if (isArabic) "لخّص وحلّل الملفات المرفقة." else "Summarize and analyze the attached file(s).")
+                    else if (videos.isNotEmpty() && bitmaps.isEmpty()) append("Watch the attached video(s) and summarize what happens clearly.")
+                    else if (bitmaps.isNotEmpty()) append("Describe and analyze the attached image(s) clearly.")
+                    else if (attachedFileNames.isNotEmpty()) append("Summarize and analyze the attached file(s).")
                 }
                 val webHits = if (bitmaps.isEmpty() && videos.isEmpty() && TinyFishSearchService.isConfigured && needsWeb
                 ) {
@@ -437,7 +438,7 @@ class GeminiChatReplyRepository(
                     history = aiHistory,
                     userContent = userContent,
                     deepThinking = isThinkingEnabled,
-                    maxTokens = 4096,
+                    maxTokens = if (isThinkingEnabled) 8192 else 4096,
                     onAccumulatedText = onStreamDelta
                 )
                 if (rawReply.isBlank()) {
@@ -521,14 +522,18 @@ class GeminiChatReplyRepository(
         activeConnectors: List<String>,
         parental: ParentalControlsConfig
     ): String = buildString {
+        val core = SymphonyPrompt.CORE
+        append(core)
+        if (!core.contains("DUNE APP CAPABILITIES")) {
+            append(SymphonyPrompt.CAPABILITIES)
+        }
         append(
-            SymphonyPrompt.CORE +
-                "Always reply in the same language as the user's message. " +
+            "Always reply in the same language as the user's message. " +
                 "Behave like a polished, complete app: lead with the direct answer, then only the detail that helps; no filler or repeated questions; admit uncertainty instead of guessing; when web results are supplied, rely on them and cite [n]. " +
                 "For standard chat replies, format cleanly with rich Markdown (clear headings, short paragraphs, bullet lists, bold key terms, tables when comparing items, and fenced code blocks with language tags for code). "
         )
         if (isArabic) {
-            append("When writing in Arabic, use clear, fluent Modern Standard Arabic with natural punctuation and clean RTL-friendly Markdown structure. ")
+            append("Reply in Arabic using clear, fluent Modern Standard Arabic with natural punctuation and clean RTL-friendly Markdown structure. ")
         }
         if (activeConnectors.isNotEmpty()) {
             append(

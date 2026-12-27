@@ -38,6 +38,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +81,7 @@ import com.example.R
 import com.example.model.WorkspaceConnector
 import com.example.ui.theme.CairoFontFamily
 import com.example.ui.theme.InterFontFamily
+import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.DuneTheme
 
 private val OnlineGreenDot = Color(0xFF22C55E)
@@ -472,7 +474,8 @@ fun InConversationConnectorsPopup(
     val soft = rememberSoftPremiumTokens()
     val colors = DuneTheme.colors
     val density = LocalDensity.current
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val isRtl = LocalAppLanguage.current.isRtl
+    val appDir = if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
     val uiFont = if (isRtl) CairoFontFamily else InterFontFamily
     val yOffsetPx = with(density) { 46.dp.roundToPx() }
     val cardBg = soft.cardSurface
@@ -486,6 +489,7 @@ fun InConversationConnectorsPopup(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true)
     ) {
+        CompositionLocalProvider(LocalLayoutDirection provides appDir) {
         Column(
             modifier = Modifier
                 .width(312.dp)
@@ -594,6 +598,7 @@ fun InConversationConnectorsPopup(
                 ThinChevronEndIcon(tint = colors.muted, modifier = Modifier.size(13.dp))
             }
         }
+        }
     }
 }
 
@@ -625,7 +630,8 @@ fun ComposerControlsPopup(
     val soft = rememberSoftPremiumTokens()
     val colors = DuneTheme.colors
     val density = LocalDensity.current
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val isRtl = LocalAppLanguage.current.isRtl
+    val appDir = if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
     val uiFont = if (isRtl) CairoFontFamily else InterFontFamily
     val yOffsetPx = with(density) { (-54).dp.roundToPx() }
     val cardBg = soft.cardSurface
@@ -638,6 +644,7 @@ fun ComposerControlsPopup(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true)
     ) {
+        CompositionLocalProvider(LocalLayoutDirection provides appDir) {
         Column(
             modifier = Modifier
                 .width(264.dp)
@@ -784,6 +791,7 @@ fun ComposerControlsPopup(
                     }
                 )
             }
+        }
         }
     }
 }

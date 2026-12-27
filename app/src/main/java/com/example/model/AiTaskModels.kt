@@ -50,6 +50,14 @@ data class EmailSummaryItem(
 )
 
 @Immutable
+data class GmailInboxWidgetData(
+    val unreadCount: Int = 0,
+    val emails: List<EmailSummaryItem> = emptyList(),
+    val query: String = "",
+    val isArabic: Boolean = false
+)
+
+@Immutable
 data class WorkspaceDocItem(
     val id: String,
     val name: String,

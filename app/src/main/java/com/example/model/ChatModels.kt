@@ -63,6 +63,14 @@ enum class VoicePreset(
     DEEP(0.84f, 0.95f)
 }
 
+enum class VoicePace(
+    val rateMultiplier: Float
+) {
+    SLOW(0.84f),
+    NORMAL(1.0f),
+    FAST(1.18f)
+}
+
 enum class SubscriptionPlan(
     val monthlyUsd: Int,
     val dailyMessages: Int,
@@ -514,6 +522,7 @@ data class ChatMessage(
     val shoppingResults: ShoppingResultsData? = null,
     val sellerListing: SellerListingData? = null,
     val knowledgePanel: KnowledgePanelData? = null,
+    val gmailInboxWidget: GmailInboxWidgetData? = null,
     val isFailed: Boolean = false
 ) {
     val allImageUris: List<String>
@@ -543,8 +552,12 @@ data class DunePreferences(
     val autoSendDictation: Boolean = false,
     val dontShareVoiceConversations: Boolean = true,
     val voicePreset: VoicePreset = VoicePreset.WARM,
+    val voicePace: VoicePace = VoicePace.NORMAL,
     val selectedSystemVoiceName: String = "",
+    val voiceLanguageAuto: Boolean = true,
     val voiceLanguage: AppLanguage = AppLanguage.ENGLISH,
+    val dictationLanguageAuto: Boolean = true,
+    val dictationLanguage: AppLanguage = AppLanguage.ENGLISH,
     val themeMode: AppThemeMode = AppThemeMode.PURE_WHITE,
     val language: AppLanguage = AppLanguage.ENGLISH,
     val englishFont: EnglishFontStyle = EnglishFontStyle.DEFAULT,
@@ -560,7 +573,10 @@ data class DunePreferences(
     val connectedStorePlatform: String = "Shopify",
     val connectedStoreUrl: String = "",
     val analyticsConsent: Boolean = false
-)
+) {
+    fun resolvedVoiceLanguage(): AppLanguage = if (voiceLanguageAuto) language else voiceLanguage
+    fun resolvedDictationLanguage(): AppLanguage = if (dictationLanguageAuto) language else dictationLanguage
+}
 
 sealed interface VoiceSessionState {
     data object Idle : VoiceSessionState

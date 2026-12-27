@@ -546,9 +546,12 @@ func main() {
     }
 
     fun buildAiProjectPrompt(runtime: CustomConnectorRuntime, isArabic: Boolean): String =
-        if (isArabic) {
-            "ابنِ مشروع خادم مخصص كامل بلغة ${runtime.label} يتضمن نقطة نهاية HTTPS /mcp (بروتوكول JSON-RPC 2.0: initialize و tools/list و tools/call) مع مصادقة Bearer Token من متغير بيئة، ونقطة /health، وملف README يوضح كيفية النشر والربط مع Dune."
-        } else {
-            "Build a complete ${runtime.label} custom connector server project exposing an HTTPS /mcp endpoint (JSON-RPC 2.0: initialize, tools/list, tools/call) protected by a Bearer token environment variable, plus /health and deployment instructions in README so I can connect it directly to Dune."
+        buildString {
+            append(
+                "Build a complete ${runtime.label} custom connector server project exposing an HTTPS /mcp endpoint " +
+                    "(JSON-RPC 2.0: initialize, tools/list, tools/call) protected by a Bearer token environment variable, " +
+                    "plus /health and deployment instructions in README so I can connect it directly to Dune."
+            )
+            if (isArabic) append(" Reply in Arabic.")
         }
 }

@@ -122,6 +122,17 @@ class GoogleWorkspaceTaskService(
         }
     }
 
+    suspend fun getInboxUnreadCount(accessToken: String): Int = withContext(Dispatchers.IO) {
+        val resp = runCatching {
+            request(
+                method = "GET",
+                url = "$gmailBaseUrl/labels/INBOX",
+                accessToken = accessToken
+            )
+        }.getOrNull() ?: return@withContext 0
+        JSONObject(resp).optInt("messagesUnread", 0).coerceAtLeast(0)
+    }
+
     suspend fun createDraftEmail(
         accessToken: String,
         to: String,

@@ -74,10 +74,12 @@ internal object ReplyRouter {
 
         val devTriggers = listOf(
             "build an app", "build app", "build me", "create an app", "create app", "zip code project",
-            "give me zip", "scaffold", "colab notebook", "jupyter notebook", "in google colab",
-            "on google colab", "colab mcp", "full project", "complete project", "source files",
+            "give me zip", "zip file", ".zip", "create a zip", "make a zip", "export zip", "as a zip",
+            "downloadable zip", "zip archive", "zip bundle", "scaffold", "colab notebook", "jupyter notebook",
+            "in google colab", "on google colab", "colab mcp", "full project", "complete project", "source files",
             "ابن تطبيق", "ابني تطبيق", "أنشئ تطبيق", "انشئ تطبيق", "ابنِ موقع", "ابني موقع",
-            "ابن مشروع", "ابني مشروع", "ملف zip", "دفتر colab", "جوجل كولاب", "برنامج بلغة", "تطبيق بلغة"
+            "ابن مشروع", "ابني مشروع", "ملف zip", "ملف مضغوط", "اعطني zip", "أعطني zip", "هات zip",
+            "اضغط الملفات", "دفتر colab", "جوجل كولاب", "برنامج بلغة", "تطبيق بلغة"
         )
         if (devTriggers.any { lower.contains(it) }) return ReplyMode.DEV_AGENT
 

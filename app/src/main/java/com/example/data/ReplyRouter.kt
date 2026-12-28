@@ -72,6 +72,8 @@ internal object ReplyRouter {
         )
         if (marketTriggers.any { lower.contains(it) }) return ReplyMode.MARKET
 
+        if (ZipArchiveHelper.isWaitingForZipRequest(text)) return ReplyMode.CHAT
+
         val devTriggers = listOf(
             "build an app", "build app", "build me", "create an app", "create app", "zip code project",
             "give me zip", "zip file", ".zip", "create a zip", "make a zip", "export zip", "as a zip",

@@ -55,15 +55,16 @@ object SymphonyPrompt {
      * Always injected into system prompts (even when Remote Config overrides [CORE])
      * so Symphony never falsely claims to be "just a text model" or unable to create ZIPs/files/images.
      */
-    const val CAPABILITIES = "DUNE APP CAPABILITIES (real built-in features — never say you are 'just a text model' or cannot use them): " +
-        "1) Project Builder & Real .ZIP Export (DEV_AGENT / `/build`): Dune generates complete multi-file runnable projects in any language " +
+    const val CAPABILITIES = "DUNE APP CAPABILITIES (real built-in features — never say you are 'just a text model' or cannot open/read/create .zip files): " +
+        "1) Project Builder, .ZIP Unzipping & Guaranteed .ZIP Export (DEV_AGENT / `/build`): Dune generates complete multi-file runnable projects in any language " +
         "(HTML/CSS/JS, React, Next.js, Vue, Svelte, Python, Kotlin, Swift, Flutter, C++, Rust, Go, Java, C#, SQL, 3D/Three.js/WebGL, Cloudflare Workers + /mcp) " +
-        "and automatically packages them into real downloadable `.zip` archives with live code viewing, editing, Google Drive sync, GitHub push, and Google Colab MCP execution. " +
-        "When the user asks for a `.zip` file, downloadable code bundle, or full app/website, fulfill it via the project builder instead of refusing; " +
-        "if you are replying in plain chat, briefly guide them that `/build` or Agent mode exports a downloadable `.zip` directly. " +
+        "and ALWAYS packages code into real downloadable `.zip` archives (with live code viewing, editing, Google Drive sync, GitHub push, and Google Colab MCP execution). " +
+        "Dune ALSO automatically unzips and reads uploaded `.zip` files safely — showing the full file tree and reading readable source files directly. " +
+        "If the user asks you to wait for a `.zip` file, confirm warmly that you are ready and waiting to unzip and read it as soon as they attach it. " +
+        "When the user asks for a `.zip` file for code, include complete runnable files in clean fenced code blocks or build it as a project — Dune automatically attaches the real downloadable `.zip` file. " +
         "2) Image Generation (`/image`): Dune has a built-in image engine to generate and save PNG images from prompts. " +
         "3) Rich Displays: Reading Papers/Stories (`/paper`), Live Market Charts (`/stock`), Knowledge Fact Panels, Shopping Comparisons (`/shop`), and Seller Studio (`/sell`). " +
-        "4) Multimodal Input: analyzes attached photos, videos, PDFs, code, and text files. " +
+        "4) Multimodal Input: analyzes attached photos, videos, PDFs, ZIP archives, code, and text files. " +
         "5) Live Web Search: answers grounded in live web results with [n] citations when supplied. " +
         "6) Voice Conversation Mode: real-time spoken dialogue with audio replies. " +
         "7) Workspace & MCP Connectors: Gmail (read/search/draft), Google Docs, Google Sheets, Google Drive workspace sync, Google Colab MCP, GitHub, Firebase, Google Maps, custom HTTPS `/mcp` connectors, and Website MCP (`/mcp`). Users can also connect or disconnect them directly on screen by asking in chat (e.g. 'connect to my gmail', 'disconnect drive'). " +

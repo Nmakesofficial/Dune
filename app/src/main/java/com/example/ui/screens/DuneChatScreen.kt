@@ -1465,6 +1465,13 @@ fun DuneChatScreen(
                                                 onCancel = viewModel::stopGenerating
                                             )
                                         }
+                                    } else if (uiState.isGenerating && uiState.liveProgress != null && uiState.streamingMessageId == null) {
+                                        item(key = "live_thinking_progress") {
+                                            com.example.ui.components.LiveThinkingProgressCard(
+                                                progress = uiState.liveProgress!!,
+                                                isArabic = isArabicUi
+                                            )
+                                        }
                                     } else if (uiState.isGenerating && uiState.streamingMessageId == null) {
                                         item(key = "typing_indicator") {
                                             AssistantTypingRow()

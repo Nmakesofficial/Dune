@@ -241,6 +241,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         isGenerating = false,
         streamingMessageId = null,
         browserActivity = null,
+        liveProgress = null,
         pendingImageUri = null,
         pendingImageUris = emptyList(),
         pendingFiles = emptyList(),
@@ -3245,7 +3246,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 } else nextSessions,
                 isGenerating = false,
                 streamingMessageId = null,
-                browserActivity = null
+                browserActivity = null,
+                liveProgress = null
             )
         }
     }
@@ -3890,6 +3892,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update { it.copy(browserActivity = activity) }
                     }
                 )
+                var emittedLiveProgress = false
                 val reply = replyRepository.generateReply(
                     userText = promptForModel,
                     hasImage = imageUris.isNotEmpty(),
@@ -3915,6 +3918,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     onStreamDelta = { accumulated -> upsertLiveStreamText(accumulated) },
                     onBrowserStatus = { activity ->
                         _uiState.update { it.copy(browserActivity = activity) }
+                    },
+                    onLiveProgress = { progress ->
+                        if (progress != null) emittedLiveProgress = true
+                        _uiState.update { it.copy(liveProgress = progress) }
                     }
                 )
                 val replyLangs = reply.detectedLanguages.ifEmpty {
@@ -4004,8 +4011,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
 
-                    // 1) Stream live file-by-file Dev Agent build steps
-                    if (liveSteps.isNotEmpty()) {
+                    // 1) Replay per-file steps ONLY when live streaming progress did not already run
+                    if (liveSteps.isNotEmpty() && !emittedLiveProgress) {
                         val completed = mutableListOf<String>()
                         liveSteps.forEach { stepLabel ->
                             updateStreamingMessage { msg ->
@@ -4022,6 +4029,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             msg.copy(
                                 liveEditingStep = null,
                                 completedEditSteps = completed.toList()
+                            )
+                        }
+                    } else if (liveSteps.isNotEmpty()) {
+                        updateStreamingMessage { msg ->
+                            msg.copy(
+                                liveEditingStep = null,
+                                completedEditSteps = liveSteps
                             )
                         }
                     }
@@ -4070,7 +4084,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             ghostMessages = nextGhost,
                             isGenerating = false,
                             streamingMessageId = null,
-                            browserActivity = null
+                            browserActivity = null,
+                            liveProgress = null
                         )
                     } else {
                         val updated = state.sessions.map { session ->
@@ -4092,7 +4107,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             sessions = updated,
                             isGenerating = false,
                             streamingMessageId = null,
-                            browserActivity = null
+                            browserActivity = null,
+                            liveProgress = null
                         )
                     }
                 }
@@ -4170,7 +4186,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         },
                         isGenerating = false,
                         streamingMessageId = null,
-                        browserActivity = null
+                        browserActivity = null,
+                        liveProgress = null
                     )
                 }
                 throw e
@@ -4244,6 +4261,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     ghostMessages = msgs,
                     isGenerating = false,
                     streamingMessageId = null,
+                    browserActivity = null,
+                    liveProgress = null,
                     voiceState = nextVoice,
                     statusBannerMessage = errorDetail
                 )
@@ -4262,6 +4281,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     isGenerating = false,
                     streamingMessageId = null,
                     browserActivity = null,
+                    liveProgress = null,
                     voiceState = nextVoice,
                     statusBannerMessage = errorDetail
                 )

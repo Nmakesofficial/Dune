@@ -648,7 +648,8 @@ data class ChatUiState(
     val pendingConsentIntentSender: android.content.IntentSender? = null,
     val aiTaskState: AiTaskUiState = AiTaskUiState(),
     val connectorsState: ExternalConnectorsUiState = ExternalConnectorsUiState(),
-    val browserActivity: com.example.browser.models.BrowserActivityState? = null
+    val browserActivity: com.example.browser.models.BrowserActivityState? = null,
+    val liveProgress: LiveThinkingProgress? = null
 ) {
     val activeSession: ChatSession?
         get() = if (isGhostMode) null else sessions.firstOrNull { it.id == activeSessionId }
@@ -691,3 +692,27 @@ data class ChatUiState(
     val canSend: Boolean
         get() = (inputText.isNotBlank() || hasPendingAttachments) && !isGenerating
 }
+
+@Immutable
+enum class LiveFileAction {
+    READ,
+    UNZIP,
+    CREATE,
+    MODIFY,
+    ZIP
+}
+
+@Immutable
+data class LiveFileActivity(
+    val path: String,
+    val action: LiveFileAction
+)
+
+@Immutable
+data class LiveThinkingProgress(
+    val headline: String,
+    val steps: List<String> = emptyList(),
+    val activeFile: LiveFileActivity? = null,
+    val recentFiles: List<LiveFileActivity> = emptyList(),
+    val isAgentMode: Boolean = false
+)

@@ -523,7 +523,8 @@ class GeminiAiService(
         maxTokens: Int = 4096,
         preferFastOnly: Boolean = false,
         thinkingLevel: ThinkingLevel = ThinkingLevel.LOW,
-        primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS
+        primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS,
+        onRawJsonProgress: ((String) -> Unit)? = null
     ): String {
         rateLimiter.acquireOrThrow(userKeyProvider())
         val fast = buildJsonModel(MODEL_FAST_TEXT, levelThinking(ThinkingLevel.MINIMAL), systemPrompt, schema, maxTokens)
@@ -545,7 +546,11 @@ class GeminiAiService(
                     idleTimeoutMs = if (model === fast) FAST_TIMEOUT_MS else PRIMARY_TIMEOUT_MS,
                     maxTotalMs = MAX_STREAM_TOTAL_MS
                 ) { chunk ->
-                    buffer.append(chunk.text.orEmpty())
+                    val piece = chunk.text.orEmpty()
+                    if (piece.isNotEmpty()) {
+                        buffer.append(piece)
+                        onRawJsonProgress?.invoke(buffer.toString())
+                    }
                 }
                 buffer.toString().trim()
             }
@@ -565,7 +570,11 @@ class GeminiAiService(
                     idleTimeoutMs = if (model === primary) primaryTimeoutMs else FALLBACK_TIMEOUT_MS,
                     maxTotalMs = MAX_STREAM_TOTAL_MS
                 ) { chunk ->
-                    buffer.append(chunk.text.orEmpty())
+                    val piece = chunk.text.orEmpty()
+                    if (piece.isNotEmpty()) {
+                        buffer.append(piece)
+                        onRawJsonProgress?.invoke(buffer.toString())
+                    }
                 }
                 buffer.toString().trim()
             }
@@ -706,20 +715,75 @@ class GeminiAiService(
     }
 
     /**
-     * Reads UTF-8 text snippets from attached text/code/CSV/JSON/Markdown files for grounding Gemini prompts.
+     * Reads UTF-8 text snippets from attached text/code/CSV/JSON/Markdown files and safely
+     * unzips `.zip` archives so Gemini can inspect project trees and source files directly.
      */
-    suspend fun readAttachedTextSnippets(files: List<AttachedUserFile>): String =
+    suspend fun readAttachedTextSnippets(
+        files: List<AttachedUserFile>,
+        onProgress: ((String) -> Unit)? = null
+    ): String =
         withContext(Dispatchers.IO) {
             if (files.isEmpty()) return@withContext ""
             val sb = StringBuilder()
             var budget = MAX_TEXT_FILE_CHARS
             for (file in files.take(5)) {
+                if (budget <= 120) break
                 val ext = file.extensionLabel.lowercase()
-                val isTextLike = file.mimeType.startsWith("text/") ||
-                    file.mimeType.contains("json") ||
-                    file.mimeType.contains("xml") ||
-                    ext in setOf("txt", "md", "csv", "json", "xml", "kt", "java", "py", "js", "ts", "html", "css", "sql", "yaml", "yml", "gradle")
-                if (isTextLike) {
+                val mimeLower = file.mimeType.lowercase()
+                val isZip = ext == "zip" ||
+                    file.displayName.endsWith(".zip", ignoreCase = true) ||
+                    mimeLower.contains("zip")
+                val isTextLike = mimeLower.startsWith("text/") ||
+                    mimeLower.contains("json") ||
+                    mimeLower.contains("xml") ||
+                    ext in setOf(
+                        "txt", "md", "csv", "json", "xml", "kt", "kts", "java", "py", "js", "jsx",
+                        "ts", "tsx", "html", "css", "sql", "yaml", "yml", "gradle", "toml", "sh",
+                        "c", "cpp", "h", "hpp", "rs", "go", "swift", "dart", "cs", "php", "rb"
+                    )
+                if (isZip) {
+                    val zipBudget = (budget - 800).coerceAtLeast(2_000)
+                    val extracted = runCatching {
+                        val uri = Uri.parse(file.uri)
+                        appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                            ZipArchiveHelper.extractZipForAi(
+                                inputStream = stream,
+                                archiveName = file.displayName,
+                                maxTextChars = zipBudget,
+                                onProgress = onProgress
+                            )
+                        }
+                    }.getOrNull()
+                    if (extracted != null && extracted.fileCount > 0) {
+                        val header = buildString {
+                            appendLine("--- Unzipped ZIP archive: ${extracted.archiveName} (${extracted.fileCount} files) ---")
+                            appendLine("File tree:")
+                            extracted.fileTree.take(80).forEach { path -> appendLine("  - $path") }
+                            if (extracted.fileTree.size > 80) {
+                                appendLine("  - ... (+${extracted.fileTree.size - 80} more files)")
+                            }
+                            if (extracted.skippedCount > 0) {
+                                appendLine("Skipped ${extracted.skippedCount} binary/ignored/oversized entries.")
+                            }
+                            appendLine()
+                        }
+                        val remainingForBody = (budget - header.length - 120).coerceAtLeast(0)
+                        val body = if (extracted.readableContents.length > remainingForBody) {
+                            extracted.readableContents.take(remainingForBody) + "\n... [truncated]"
+                        } else {
+                            extracted.readableContents
+                        }
+                        val block = (header + body).trimEnd()
+                        val safeBlock = if (block.length > budget) block.take(budget - 16) + "\n... [truncated]" else block
+                        sb.appendLine(safeBlock)
+                        budget -= (safeBlock.length + 1)
+                    } else if (extracted != null) {
+                        sb.appendLine("- Attached ZIP archive: ${file.displayName} (empty or no readable text files)")
+                    } else {
+                        sb.appendLine("- Attached ZIP archive: ${file.displayName} (could not open archive stream)")
+                    }
+                } else if (isTextLike) {
+                    onProgress?.invoke("Reading ${file.displayName}")
                     val limit = budget + 1
                     val snippet = runCatching {
                         val uri = Uri.parse(file.uri)
@@ -736,9 +800,10 @@ class GeminiAiService(
                     }.getOrDefault("")
                     if (snippet.length > budget) throw InputTooLargeException(InputTooLargeException.Kind.FILE)
                     if (snippet.isNotBlank()) {
-                        sb.appendLine("--- Attached file: ${file.displayName} ---")
-                        sb.appendLine(snippet)
-                        budget -= snippet.length
+                        val block = "--- Attached file: ${file.displayName} ---\n$snippet"
+                        val clipped = if (block.length > budget) block.take(budget) else block
+                        sb.appendLine(clipped)
+                        budget -= (clipped.length + 1)
                     } else {
                         sb.appendLine("- Attached file: ${file.displayName} (${file.extensionLabel})")
                     }

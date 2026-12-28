@@ -65,7 +65,8 @@ interface ChatReplyRepository {
         browserTool: com.example.browser.BrowserTool? = null,
         history: List<ChatMessage>,
         onStreamDelta: ((String) -> Unit)? = null,
-        onBrowserStatus: ((com.example.browser.models.BrowserActivityState?) -> Unit)? = null
+        onBrowserStatus: ((com.example.browser.models.BrowserActivityState?) -> Unit)? = null,
+        onLiveProgress: ((com.example.model.LiveThinkingProgress?) -> Unit)? = null
     ): ReplyResult
 }
 
@@ -96,7 +97,8 @@ class LocalPreviewReplyRepository(
         browserTool: com.example.browser.BrowserTool?,
         history: List<ChatMessage>,
         onStreamDelta: ((String) -> Unit)?,
-        onBrowserStatus: ((com.example.browser.models.BrowserActivityState?) -> Unit)?
+        onBrowserStatus: ((com.example.browser.models.BrowserActivityState?) -> Unit)?,
+        onLiveProgress: ((com.example.model.LiveThinkingProgress?) -> Unit)?
     ): ReplyResult {
         val isArabic = containsArabic(userText)
         val detectedLangs = com.example.ui.theme.detectLanguagesInText(userText)

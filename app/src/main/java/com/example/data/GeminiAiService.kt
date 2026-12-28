@@ -84,8 +84,8 @@ class GeminiAiService(
         private const val FALLBACK_TIMEOUT_MS = 120_000L
         private const val LONG_BUILD_IDLE_TIMEOUT_MS = 150_000L
         private const val MAX_STREAM_TOTAL_MS = 20L * 60L * 1000L // 20 minutes for long builds
-        private const val VOICE_FAST_TIMEOUT_MS = 12_000L
-        private const val VOICE_FALLBACK_TIMEOUT_MS = 22_000L
+        private const val VOICE_FAST_TIMEOUT_MS = 9_000L
+        private const val VOICE_FALLBACK_TIMEOUT_MS = 18_000L
         private const val IMAGE_TIMEOUT_MS = 120_000L
         private const val ROUTER_TIMEOUT_MS = 5_000L
         private const val TRANSIENT_RETRY_DELAY_MS = 1_500L
@@ -113,16 +113,17 @@ class GeminiAiService(
     private val appContext = context.applicationContext ?: context
 
     private val voiceSystemPrompt =
-        SymphonyPrompt.CORE + "You are speaking aloud: be warm, calm and brief, no Markdown. " +
-            "Reply in the exact language of the user (Arabic or English or the requested spoken language). " +
-            "Keep voice replies natural, concise (2 to 4 clear sentences), conversational, and free of raw markdown symbols, tables, or code fences unless explicitly asked."
+        SymphonyPrompt.CORE + "You are in a live, real-time voice call: be warm, natural, crisp, and immediate. " +
+            "Start right away with a brief, direct opening sentence (under 14 words) so audio starts instantly. " +
+            "No Markdown, no emojis, no bullet symbols, no tables, no code fences. " +
+            "Reply in the exact language the user spoke (Arabic, English, or any other language) in 1 to 3 natural spoken sentences."
 
     private val fastVoiceModel: GenerativeModel by lazy {
         buildTextModel(
             modelName = MODEL_FAST_TEXT,
             thinking = levelThinking(ThinkingLevel.MINIMAL),
             systemPrompt = voiceSystemPrompt,
-            maxTokens = 1024
+            maxTokens = 512
         )
     }
 
@@ -131,7 +132,7 @@ class GeminiAiService(
             modelName = MODEL_VOICE_CHAT,
             thinking = levelThinking(ThinkingLevel.LOW),
             systemPrompt = voiceSystemPrompt,
-            maxTokens = 1024
+            maxTokens = 512
         )
     }
 
@@ -398,7 +399,7 @@ class GeminiAiService(
             primaryModelName = primaryName,
             fallback = fallback,
             fallbackModelName = fallbackName,
-            primaryTimeoutMs = LONG_BUILD_IDLE_TIMEOUT_MS,
+            primaryTimeoutMs = PRIMARY_TIMEOUT_MS,
             fallbackTimeoutMs = FALLBACK_TIMEOUT_MS,
             enforceWallClockTimeout = false
         ) { model ->
@@ -410,7 +411,18 @@ class GeminiAiService(
                 val calls = response.functionCalls
                 val responseParts = calls.map { call ->
                     val argsJson = jsonElementMapToOrgJson(call.args)
-                    val toolOutput = onToolCall(call.name, argsJson)
+                    val toolOutput = try {
+                        withTimeout(50_000L) { onToolCall(call.name, argsJson) }
+                    } catch (tce: TimeoutCancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        AppLog.w(TAG, "Tool '${call.name}' timed out", tce)
+                        "ERROR: Tool '${call.name}' timed out after 50s. Reply to the user with the requested code/information and clearly explain that the tool timed out."
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        AppLog.w(TAG, "Tool '${call.name}' failed: ${e.javaClass.simpleName}", e)
+                        "ERROR: Tool '${call.name}' failed: ${e.localizedMessage?.take(300) ?: e.javaClass.simpleName}. Reply to the user clearly and include any requested code."
+                    }
                     FunctionResponsePart(
                         name = call.name,
                         response = JsonObject(mapOf("result" to JsonPrimitive(toolOutput)))
@@ -422,7 +434,22 @@ class GeminiAiService(
                     }
                 )
             }
-            val finalText = response.text.orEmpty().trim()
+            var finalText = response.text.orEmpty().trim()
+            if (finalText.isEmpty() && rounds > 0) {
+                // Force one final answer turn if the model hit maxToolRounds or emitted only tool calls.
+                val summaryResp = try {
+                    chat.sendMessage(
+                        "Do not call any more tools. Reply clearly to the user right now based on the tool outputs above. " +
+                            "If a tool failed or timed out, explain the error honestly and still include any requested code."
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    AppLog.w(TAG, "Final tool summary turn failed", e)
+                    null
+                }
+                finalText = summaryResp?.text.orEmpty().trim()
+            }
             if (finalText.isNotEmpty()) {
                 onAccumulatedText?.invoke(finalText)
             }

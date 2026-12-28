@@ -523,6 +523,7 @@ data class ChatMessage(
     val sellerListing: SellerListingData? = null,
     val knowledgePanel: KnowledgePanelData? = null,
     val gmailInboxWidget: GmailInboxWidgetData? = null,
+    val webSources: List<com.example.browser.models.WebSource> = emptyList(),
     val isFailed: Boolean = false
 ) {
     val allImageUris: List<String>
@@ -646,7 +647,8 @@ data class ChatUiState(
     val pendingConsentId: String? = null,
     val pendingConsentIntentSender: android.content.IntentSender? = null,
     val aiTaskState: AiTaskUiState = AiTaskUiState(),
-    val connectorsState: ExternalConnectorsUiState = ExternalConnectorsUiState()
+    val connectorsState: ExternalConnectorsUiState = ExternalConnectorsUiState(),
+    val browserActivity: com.example.browser.models.BrowserActivityState? = null
 ) {
     val activeSession: ChatSession?
         get() = if (isGhostMode) null else sessions.firstOrNull { it.id == activeSessionId }

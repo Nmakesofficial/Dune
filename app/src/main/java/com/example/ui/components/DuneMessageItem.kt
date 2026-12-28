@@ -779,6 +779,14 @@ private fun AssistantEditorialReply(
                             )
                         }
 
+                        if (!isStreaming && message.webSources.isNotEmpty()) {
+                            com.example.browser.ui.WebSourcesStrip(
+                                sources = message.webSources,
+                                isArabic = isArabic,
+                                onOpenSource = onOpenExternalUrl
+                            )
+                        }
+
                         if (!isStreaming && message.isPreviewPlaceholder) {
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(

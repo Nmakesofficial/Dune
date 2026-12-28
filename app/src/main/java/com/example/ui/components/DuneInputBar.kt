@@ -96,8 +96,8 @@ import com.example.ui.theme.isDominantlyArabic
  * - Collapsed (idle & empty): minimal single-row pill (mode-aware placeholder + delicate outline mic,
  *   plus a tiny removable badge whenever a mode like Science, Paper, Agent, or Create image is active).
  * - Expanded (focused, typing, attaching, or dictating): reveals paperclip attach, the **More**
- *   composer controls button (`•••` opening [ComposerControlsPopup] with Photos & videos | Files cards,
- *   Agent mode, Use connectors, Deep research, Create image, and More >), toggleable `Thinking`
+ *   composer controls button (`•••` opening [ComposerControlsBottomSheet] with Photos & videos | Files tiles,
+ *   Connectors, Agent mode, Create image, and AI task), toggleable `Thinking`
  *   pill, and crisp arrow Send button.
  *
  * Keyboard Return/Enter ALWAYS inserts a newline (`ImeAction.Default`, `singleLine = false`);
@@ -595,21 +595,17 @@ fun DuneInputBar(
                                 }
 
                                 if (isMoreMenuOpen) {
-                                    ComposerControlsPopup(
+                                    ComposerControlsBottomSheet(
                                         isAgentModeEnabled = isAgentModeEnabled,
                                         isCreateImageMode = isCreateImageMode,
                                         activeConnectorIds = activeConnectorIds,
-                                        isGoogleWorkspaceAuthorized = isGoogleWorkspaceAuthorized,
-                                        onConnectGoogleWorkspace = onConnectGoogleWorkspace,
                                         onDismiss = { isMoreMenuOpen = false },
                                         onPickPhotosAndVideos = onPickPhotosAndVideos,
                                         onPickFiles = onPickFiles,
                                         onToggleAgentMode = onToggleAgentMode,
                                         onToggleCreateImage = onToggleCreateImage,
-                                        onToggleConnector = onToggleConnector,
-                                        onToggleAllConnectors = onToggleAllConnectors,
-                                        onOpenAiTask = onOpenAiTask,
-                                        onManageConnectors = onManageConnectors
+                                        onManageConnectors = onManageConnectors,
+                                        onOpenAiTask = onOpenAiTask
                                     )
                                 }
                             }

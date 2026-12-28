@@ -32,6 +32,7 @@ data class ReplyResult(
     val shoppingResults: com.example.model.ShoppingResultsData? = null,
     val sellerListing: com.example.model.SellerListingData? = null,
     val knowledgePanel: com.example.model.KnowledgePanelData? = null,
+    val webSources: List<com.example.browser.models.WebSource> = emptyList(),
     val completedEditSteps: List<String> = emptyList()
 )
 
@@ -61,8 +62,10 @@ interface ChatReplyRepository {
         connectedStoreUrl: String = "",
         websiteMcp: WebsiteMcpAgentContext? = null,
         colabMcp: ColabMcpAgentContext? = null,
+        browserTool: com.example.browser.BrowserTool? = null,
         history: List<ChatMessage>,
-        onStreamDelta: ((String) -> Unit)? = null
+        onStreamDelta: ((String) -> Unit)? = null,
+        onBrowserStatus: ((com.example.browser.models.BrowserActivityState?) -> Unit)? = null
     ): ReplyResult
 }
 
@@ -90,8 +93,10 @@ class LocalPreviewReplyRepository(
         connectedStoreUrl: String,
         websiteMcp: WebsiteMcpAgentContext?,
         colabMcp: ColabMcpAgentContext?,
+        browserTool: com.example.browser.BrowserTool?,
         history: List<ChatMessage>,
-        onStreamDelta: ((String) -> Unit)?
+        onStreamDelta: ((String) -> Unit)?,
+        onBrowserStatus: ((com.example.browser.models.BrowserActivityState?) -> Unit)?
     ): ReplyResult {
         val isArabic = containsArabic(userText)
         val detectedLangs = com.example.ui.theme.detectLanguagesInText(userText)

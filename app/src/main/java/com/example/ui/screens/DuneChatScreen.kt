@@ -164,7 +164,9 @@ import com.example.ui.theme.containsArabicScript
 import com.example.ui.theme.isDominantlyArabic
 import com.example.viewmodel.ChatViewModel
 import com.example.voice.SpeechAssistant
+import com.example.voice.VoiceSentenceStreamer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -341,6 +343,182 @@ fun DuneChatScreen(
     val voiceNoMatchText = stringResource(R.string.voice_error_no_match)
     val voicePermissionNeededText = stringResource(R.string.voice_permission_needed)
 
+    val liveVoiceTurn = remember {
+        object {
+            @Volatile var activeTurnTag: String? = null
+            @Volatile var streamStarted: Boolean = false
+            @Volatile var autoResumeJob: Job? = null
+            @Volatile var consecutiveSilenceCount: Int = 0
+            @Volatile var consecutiveRecognizerErrors: Int = 0
+            val streamer = VoiceSentenceStreamer()
+            fun resetRetries() {
+                consecutiveSilenceCount = 0
+                consecutiveRecognizerErrors = 0
+            }
+            fun cancelAll() {
+                activeTurnTag = null
+                streamStarted = false
+                autoResumeJob?.cancel()
+                autoResumeJob = null
+                streamer.reset()
+            }
+        }
+    }
+
+    fun scheduleVoiceAutoResume(
+        assistant: SpeechAssistant,
+        delayMs: Long = 280L,
+        isSilenceRetry: Boolean = false,
+        isErrorRetry: Boolean = false,
+        errorFallbackMessage: String? = null
+    ) {
+        val maxSilenceRetries = 8
+        val maxErrorRetries = 3
+        if (isSilenceRetry) {
+            liveVoiceTurn.consecutiveSilenceCount++
+            if (liveVoiceTurn.consecutiveSilenceCount > maxSilenceRetries) {
+                liveVoiceTurn.autoResumeJob?.cancel()
+                liveVoiceTurn.autoResumeJob = null
+                if (viewModel.uiState.value.isVoiceModeOpen) {
+                    viewModel.updateVoiceState(VoiceSessionState.Idle)
+                }
+                return
+            }
+        }
+        if (isErrorRetry) {
+            liveVoiceTurn.consecutiveRecognizerErrors++
+            if (liveVoiceTurn.consecutiveRecognizerErrors > maxErrorRetries) {
+                liveVoiceTurn.autoResumeJob?.cancel()
+                liveVoiceTurn.autoResumeJob = null
+                if (viewModel.uiState.value.isVoiceModeOpen) {
+                    viewModel.updateVoiceState(
+                        VoiceSessionState.Error(errorFallbackMessage ?: voiceUnavailableText)
+                    )
+                }
+                return
+            }
+        }
+
+        liveVoiceTurn.autoResumeJob?.cancel()
+        liveVoiceTurn.autoResumeJob = scope.launch {
+            delay(delayMs)
+            // Wait briefly if the previous reply is still finishing trailing cleanup so Turn 2+ never drops.
+            var waitedMs = 0L
+            while (viewModel.uiState.value.isGenerating && waitedMs < 2_000L) {
+                delay(100L)
+                waitedMs += 100L
+            }
+            val latest = viewModel.uiState.value
+            if (
+                latest.isVoiceModeOpen &&
+                !latest.isSettingsSheetOpen &&
+                !latest.isGenerating &&
+                liveVoiceTurn.activeTurnTag == null &&
+                assistant.hasRecordAudioPermission() &&
+                assistant.isRecognitionAvailable()
+            ) {
+                viewModel.updateVoiceState(VoiceSessionState.Listening())
+                assistant.startListening(latest.preferences.resolvedVoiceLanguage().speechTag)
+            } else if (latest.isVoiceModeOpen && !latest.isGenerating && liveVoiceTurn.activeTurnTag == null) {
+                viewModel.updateVoiceState(VoiceSessionState.Idle)
+            }
+        }
+    }
+
+    fun dispatchRealtimeVoiceTurn(transcript: String, assistant: SpeechAssistant) {
+        val cleaned = transcript.trim()
+        if (cleaned.isEmpty()) return
+        liveVoiceTurn.cancelAll()
+        liveVoiceTurn.resetRetries()
+        // Never silently drop a user's voice turn if a previous reply is still wrapping up.
+        if (viewModel.uiState.value.isGenerating) {
+            viewModel.stopGenerating()
+        }
+        assistant.stopSpeaking(notifyListener = false)
+        viewModel.setSpeakingMessageId(null)
+        val turnTag = "voice_turn_${UUID.randomUUID()}"
+        liveVoiceTurn.activeTurnTag = turnTag
+        viewModel.updateVoiceState(VoiceSessionState.Processing(cleaned))
+
+        viewModel.sendVoiceTranscript(
+            transcript = cleaned,
+            onVoiceStreamDelta = { accumulated ->
+                if (liveVoiceTurn.activeTurnTag != turnTag) return@sendVoiceTranscript
+                val latest = viewModel.uiState.value
+                if (!latest.isVoiceModeOpen) return@sendVoiceTranscript
+                val prefs = latest.preferences
+                // Live Voice Mode should always speak replies aloud, independent of text-chat auto-read.
+                val readySentences = liveVoiceTurn.streamer.push(accumulated)
+                if (readySentences.isNotEmpty()) {
+                    if (!liveVoiceTurn.streamStarted) {
+                        liveVoiceTurn.streamStarted = true
+                        val langTag = if (containsArabicScript(accumulated)) {
+                            "ar-SA"
+                        } else {
+                            prefs.resolvedVoiceLanguage().speechTag
+                        }
+                        viewModel.setPaperPlayback(null, -1)
+                        viewModel.setSpeakingMessageId(turnTag)
+                        assistant.beginStreamSpeech(
+                            tagId = turnTag,
+                            languageTag = langTag,
+                            preset = prefs.voicePreset,
+                            pace = prefs.voicePace
+                        )
+                    }
+                    readySentences.forEach { sentence ->
+                        assistant.enqueueStreamSentence(turnTag, sentence)
+                    }
+                }
+                viewModel.updateVoiceState(VoiceSessionState.Speaking(accumulated))
+            },
+            onReplyReady = { reply ->
+                if (liveVoiceTurn.activeTurnTag != turnTag) return@sendVoiceTranscript
+                val latest = viewModel.uiState.value
+                val prefs = latest.preferences
+                if (latest.isVoiceModeOpen) {
+                    val tailSentences = liveVoiceTurn.streamer.flush(reply.text)
+                    if (!liveVoiceTurn.streamStarted) {
+                        liveVoiceTurn.streamStarted = true
+                        val langTag = if (reply.isArabicReply) {
+                            "ar-SA"
+                        } else {
+                            prefs.resolvedVoiceLanguage().speechTag
+                        }
+                        viewModel.setPaperPlayback(null, -1)
+                        viewModel.setSpeakingMessageId(turnTag)
+                        assistant.beginStreamSpeech(
+                            tagId = turnTag,
+                            languageTag = langTag,
+                            preset = prefs.voicePreset,
+                            pace = prefs.voicePace
+                        )
+                    }
+                    tailSentences.forEach { sentence ->
+                        assistant.enqueueStreamSentence(turnTag, sentence)
+                    }
+                    viewModel.updateVoiceState(VoiceSessionState.Speaking(reply.text))
+                    assistant.finalizeStreamSpeech(turnTag)
+                } else {
+                    liveVoiceTurn.cancelAll()
+                }
+            },
+            onVoiceTurnFailed = { reason ->
+                if (liveVoiceTurn.activeTurnTag != turnTag) return@sendVoiceTranscript
+                liveVoiceTurn.cancelAll()
+                assistant.stopSpeaking(notifyListener = false)
+                viewModel.setSpeakingMessageId(null)
+                if (viewModel.uiState.value.isVoiceModeOpen) {
+                    if (reason.isNotBlank()) {
+                        viewModel.updateVoiceState(VoiceSessionState.Error(reason))
+                    } else {
+                        viewModel.updateVoiceState(VoiceSessionState.Idle)
+                    }
+                }
+            }
+        )
+    }
+
     val speechAssistant = remember(appContext) {
         lateinit var assistantRef: SpeechAssistant
         assistantRef = SpeechAssistant(
@@ -348,6 +526,7 @@ fun DuneChatScreen(
             onPartialResult = { partial ->
                 val state = viewModel.uiState.value
                 if (state.isVoiceModeOpen) {
+                    liveVoiceTurn.resetRetries()
                     val prevAmp = (state.voiceState as? VoiceSessionState.Listening)?.amplitude ?: 0.25f
                     viewModel.updateVoiceState(VoiceSessionState.Listening(partial, prevAmp))
                 } else if (state.isDictatingInline) {
@@ -357,26 +536,9 @@ fun DuneChatScreen(
             onFinalResult = { finalText ->
                 val state = viewModel.uiState.value
                 if (state.isVoiceModeOpen) {
-                    viewModel.updateVoiceState(VoiceSessionState.Idle)
+                    liveVoiceTurn.resetRetries()
                     dispatchThroughSecurityGateway(finalText) {
-                        viewModel.sendVoiceTranscript(finalText) { reply ->
-                            val latest = viewModel.uiState.value
-                            val prefs = latest.preferences
-                            if (latest.isVoiceModeOpen && prefs.autoReadVoiceReplies) {
-                                viewModel.setPaperPlayback(null, -1)
-                                viewModel.setSpeakingMessageId(reply.id)
-                                viewModel.updateVoiceState(VoiceSessionState.Speaking(reply.text))
-                                val langTag = if (reply.isArabicReply) "ar-SA" else prefs.resolvedVoiceLanguage().speechTag
-                                assistantRef.speak(
-                                    text = reply.text,
-                                    tagId = reply.id,
-                                    languageTag = langTag,
-                                    preset = prefs.voicePreset,
-                                    pace = prefs.voicePace,
-                                    systemVoiceName = ""
-                                )
-                            }
-                        }
+                        dispatchRealtimeVoiceTurn(finalText, assistantRef)
                     }
                 } else {
                     viewModel.applyDictationText(finalText, isFinal = true)
@@ -403,7 +565,36 @@ fun DuneChatScreen(
                     else -> voiceUnavailableText
                 }
                 if (state.isVoiceModeOpen) {
-                    viewModel.updateVoiceState(VoiceSessionState.Error(message))
+                    when (errorCode) {
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                            liveVoiceTurn.cancelAll()
+                            viewModel.updateVoiceState(VoiceSessionState.Error(message))
+                        }
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                            // Keep hands-free conversations open across quiet pauses.
+                            scheduleVoiceAutoResume(
+                                assistant = assistantRef,
+                                delayMs = 300L,
+                                isSilenceRetry = true
+                            )
+                        }
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                        SpeechRecognizer.ERROR_CLIENT,
+                        SpeechRecognizer.ERROR_AUDIO -> {
+                            // Silently recycle a fresh recognizer on transient Android speech errors.
+                            scheduleVoiceAutoResume(
+                                assistant = assistantRef,
+                                delayMs = 450L,
+                                isErrorRetry = true,
+                                errorFallbackMessage = message
+                            )
+                        }
+                        else -> {
+                            liveVoiceTurn.cancelAll()
+                            viewModel.updateVoiceState(VoiceSessionState.Error(message))
+                        }
+                    }
                 } else if (state.isDictatingInline) {
                     viewModel.setInlineDictating(false)
                     viewModel.showStatusBanner(message)
@@ -414,12 +605,23 @@ fun DuneChatScreen(
                 if (state.isDictatingInline) {
                     viewModel.setInlineDictating(false)
                 }
-                if (
-                    state.isVoiceModeOpen &&
-                    (state.voiceState is VoiceSessionState.Listening ||
-                        state.voiceState is VoiceSessionState.Processing)
-                ) {
-                    viewModel.updateVoiceState(VoiceSessionState.Idle)
+                if (state.isVoiceModeOpen && !state.isSettingsSheetOpen && liveVoiceTurn.activeTurnTag == null) {
+                    when (state.voiceState) {
+                        is VoiceSessionState.Listening -> {
+                            // Empty final result: keep listening smoothly instead of dropping dead.
+                            scheduleVoiceAutoResume(
+                                assistant = assistantRef,
+                                delayMs = 300L,
+                                isSilenceRetry = true
+                            )
+                        }
+                        is VoiceSessionState.Processing -> {
+                            if (!state.isGenerating) {
+                                viewModel.updateVoiceState(VoiceSessionState.Idle)
+                            }
+                        }
+                        else -> Unit
+                    }
                 }
             },
             onTtsFinished = { finishedId ->
@@ -467,8 +669,22 @@ fun DuneChatScreen(
                 if (state.speakingMessageId == finishedId || finishedId == null) {
                     viewModel.setSpeakingMessageId(null)
                 }
-                if (state.isVoiceModeOpen && state.voiceState is VoiceSessionState.Speaking) {
-                    viewModel.updateVoiceState(VoiceSessionState.Idle)
+                val isCompletedVoiceTurn = finishedId != null && finishedId == liveVoiceTurn.activeTurnTag
+                if (isCompletedVoiceTurn) {
+                    liveVoiceTurn.activeTurnTag = null
+                    liveVoiceTurn.streamStarted = false
+                }
+                if (state.isVoiceModeOpen && (state.voiceState is VoiceSessionState.Speaking || isCompletedVoiceTurn)) {
+                    if (isCompletedVoiceTurn &&
+                        assistantRef.hasRecordAudioPermission() &&
+                        assistantRef.isRecognitionAvailable()
+                    ) {
+                        // Hands-free continuous conversation: brief echo-guard pause, wait for any
+                        // trailing reply cleanup, then reopen a fresh recognizer automatically.
+                        scheduleVoiceAutoResume(assistant = assistantRef, delayMs = 280L)
+                    } else if (state.voiceState is VoiceSessionState.Speaking) {
+                        viewModel.updateVoiceState(VoiceSessionState.Idle)
+                    }
                 }
             },
             onVoicesLoaded = viewModel::setAvailableSystemVoices
@@ -481,7 +697,10 @@ fun DuneChatScreen(
     }
 
     DisposableEffect(speechAssistant) {
-        onDispose { speechAssistant.release() }
+        onDispose {
+            liveVoiceTurn.cancelAll()
+            speechAssistant.release()
+        }
     }
 
     LaunchedEffect(uiState.statusBannerMessage) {
@@ -895,25 +1114,7 @@ fun DuneChatScreen(
         val cleaned = promptText.trim()
         if (cleaned.isEmpty()) return
         speechAssistant.cancelListening()
-        viewModel.updateVoiceState(VoiceSessionState.Idle)
-        viewModel.sendVoiceTranscript(cleaned) { reply ->
-            val latest = viewModel.uiState.value
-            val prefs = latest.preferences
-            if (latest.isVoiceModeOpen && prefs.autoReadVoiceReplies) {
-                viewModel.setPaperPlayback(null, -1)
-                viewModel.setSpeakingMessageId(reply.id)
-                viewModel.updateVoiceState(VoiceSessionState.Speaking(reply.text))
-                val langTag = if (reply.isArabicReply) "ar-SA" else prefs.resolvedVoiceLanguage().speechTag
-                speechAssistant.speak(
-                    text = reply.text,
-                    tagId = reply.id,
-                    languageTag = langTag,
-                    preset = prefs.voicePreset,
-                    pace = prefs.voicePace,
-                    systemVoiceName = ""
-                )
-            }
-        }
+        dispatchRealtimeVoiceTurn(cleaned, speechAssistant)
     }
 
     fun handleOpenVoiceMode() {
@@ -926,6 +1127,8 @@ fun DuneChatScreen(
         isDrawerOpen = false
         viewModel.dismissSettingsSheet()
         viewModel.openVoiceMode()
+        liveVoiceTurn.cancelAll()
+        liveVoiceTurn.resetRetries()
         val micGrantedNow = speechAssistant.hasRecordAudioPermission()
         hasMicPermission = micGrantedNow
         if (micGrantedNow && isRecognitionAvailable) {
@@ -1254,7 +1457,15 @@ fun DuneChatScreen(
                                             }
                                         }
                                     }
-                                    if (uiState.isGenerating && uiState.streamingMessageId == null) {
+                                    if (uiState.isGenerating && uiState.browserActivity != null) {
+                                        item(key = "browser_activity_indicator") {
+                                            com.example.browser.ui.BrowserActivityIndicator(
+                                                activity = uiState.browserActivity!!,
+                                                isArabic = isArabicUi,
+                                                onCancel = viewModel::stopGenerating
+                                            )
+                                        }
+                                    } else if (uiState.isGenerating && uiState.streamingMessageId == null) {
                                         item(key = "typing_indicator") {
                                             AssistantTypingRow()
                                         }
@@ -1742,7 +1953,14 @@ fun DuneChatScreen(
                     if (currentVoice is VoiceSessionState.Listening) {
                         viewModel.updateVoiceState(VoiceSessionState.Processing(currentVoice.partialText))
                         speechAssistant.stopListening()
-                    } else if (currentVoice !is VoiceSessionState.Processing) {
+                    } else {
+                        liveVoiceTurn.cancelAll()
+                        liveVoiceTurn.resetRetries()
+                        if (viewModel.uiState.value.isGenerating) {
+                            viewModel.stopGenerating()
+                        }
+                        speechAssistant.stopSpeaking(notifyListener = false)
+                        viewModel.setSpeakingMessageId(null)
                         viewModel.updateVoiceState(VoiceSessionState.Listening())
                         speechAssistant.startListening(uiState.preferences.resolvedVoiceLanguage().speechTag)
                     }
@@ -1750,16 +1968,30 @@ fun DuneChatScreen(
                 onSendPartial = ::submitVoiceOverlayPrompt,
                 onSubmitTypedFallback = ::submitVoiceOverlayPrompt,
                 onStopSpeaking = {
-                    speechAssistant.stopSpeaking()
-                    viewModel.updateVoiceState(VoiceSessionState.Idle)
+                    // Instant barge-in: cancel generation & audio queue, then listen immediately.
+                    liveVoiceTurn.cancelAll()
+                    liveVoiceTurn.resetRetries()
+                    viewModel.stopGenerating()
+                    speechAssistant.stopSpeaking(notifyListener = false)
+                    viewModel.setSpeakingMessageId(null)
+                    if (speechAssistant.hasRecordAudioPermission() && isRecognitionAvailable) {
+                        viewModel.updateVoiceState(VoiceSessionState.Listening())
+                        speechAssistant.startListening(uiState.preferences.resolvedVoiceLanguage().speechTag)
+                    } else {
+                        viewModel.updateVoiceState(VoiceSessionState.Idle)
+                    }
                 },
                 onOpenSettings = {
+                    liveVoiceTurn.cancelAll()
                     speechAssistant.cancelListening()
+                    speechAssistant.stopSpeaking(notifyListener = false)
+                    viewModel.updateVoiceState(VoiceSessionState.Idle)
                     viewModel.openSettingsSheet()
                 },
                 onDismiss = {
+                    liveVoiceTurn.cancelAll()
                     speechAssistant.cancelListening()
-                    speechAssistant.stopSpeaking()
+                    speechAssistant.stopSpeaking(notifyListener = false)
                     viewModel.closeVoiceMode()
                 }
             )
@@ -1805,13 +2037,8 @@ fun DuneChatScreen(
             )
         }
 
-        // Sleek on-screen Connectors bottom sheet (one-click Google OAuth + "+ Add connectors")
-        AnimatedVisibility(
-            visible = uiState.isConnectorsPopoverOpen,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(160)),
-            modifier = Modifier.fillMaxSize()
-        ) {
+        // Minimal searchable Connectors bottom sheet (one-click connect + "+ Add connectors")
+        if (uiState.isConnectorsPopoverOpen) {
             OnScreenConnectorsSheet(
                 activeConnectorIds = uiState.activeConnectorIds,
                 isGoogleWorkspaceAuthorized = uiState.isGoogleWorkspaceAuthorized,
@@ -1822,20 +2049,7 @@ fun DuneChatScreen(
                     viewModel.dismissConnectorsPopover()
                     viewModel.openConnectorsHub(null)
                 },
-                onDismiss = viewModel::dismissConnectorsPopover,
-                modifier = Modifier.animateEnterExit(
-                    enter = slideInVertically(
-                        initialOffsetY = { it },
-                        animationSpec = androidx.compose.animation.core.spring(
-                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
-                            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
-                        )
-                    ),
-                    exit = slideOutVertically(
-                        targetOffsetY = { it },
-                        animationSpec = tween(220)
-                    )
-                )
+                onDismiss = viewModel::dismissConnectorsPopover
             )
         }
 

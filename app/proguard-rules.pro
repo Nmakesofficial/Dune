@@ -81,4 +81,14 @@
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 
+# OkHttp & Jsoup (AI Browser HTTP client and HTML parser)
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-dontwarn org.jsoup.**
+-keep class com.example.browser.models.** { *; }
+
 # Analytics wrapper: event/param names are string constants, nothing reflective; keep nothing extra.

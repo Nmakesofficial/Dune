@@ -65,8 +65,10 @@ class GeminiChatReplyRepository(
         connectedStoreUrl: String,
         websiteMcp: WebsiteMcpAgentContext?,
         colabMcp: ColabMcpAgentContext?,
+        browserTool: com.example.browser.BrowserTool?,
         history: List<ChatMessage>,
-        onStreamDelta: ((String) -> Unit)?
+        onStreamDelta: ((String) -> Unit)?,
+        onBrowserStatus: ((com.example.browser.models.BrowserActivityState?) -> Unit)?
     ): ReplyResult {
         InputLimits.requireUserText(userText)
         val startedAt = System.currentTimeMillis()
@@ -426,13 +428,14 @@ class GeminiChatReplyRepository(
                 val directUrls = if (bitmaps.isEmpty() && videos.isEmpty()) {
                     AiWebBrowserService.extractHttpsUrls(userText, limit = 2)
                 } else emptyList()
-                val wantsLiveWeb = bitmaps.isEmpty() && videos.isEmpty() && (
+                val useAutonomousBrowser = browserTool != null && bitmaps.isEmpty() && videos.isEmpty()
+                val wantsLegacyPrefetch = !useAutonomousBrowser && bitmaps.isEmpty() && videos.isEmpty() && (
                     needsWeb ||
                         TinyFishSearchService.isWebSearchQuery(userText) ||
                         AiWebBrowserService.shouldSearchInternet(userText)
                     )
                 val (webHits, pageDigests) = when {
-                    wantsLiveWeb -> {
+                    wantsLegacyPrefetch -> {
                         val (hits, digests) = AiWebBrowserService.searchAndReadForAi(
                             rawQuery = userText,
                             isArabic = isArabic,
@@ -445,7 +448,7 @@ class GeminiChatReplyRepository(
                         } else emptyList()
                         hits to (digests + extraDigests)
                     }
-                    directUrls.isNotEmpty() -> {
+                    !useAutonomousBrowser && directUrls.isNotEmpty() -> {
                         val digests = directUrls.mapNotNull {
                             AiWebBrowserService.fetchReadablePage(it, maxChars = 3000).getOrNull()
                         }
@@ -464,18 +467,39 @@ class GeminiChatReplyRepository(
                     append("Question: ").append(AiWebBrowserService.cleanSearchQuery(promptText))
                 }
                 val userContent = buildMultimodalPrompt(groundedPrompt, bitmaps, fileSnippets, videos)
-                val (rawReply, modelUsed) = if (colabMcp != null) {
-                    ai.runChatWithTools(
-                        systemPrompt = systemBase + colabMcp.systemPromptAddendum(isArabic),
-                        history = aiHistory,
-                        userContent = userContent,
-                        deepThinking = isThinkingEnabled,
-                        maxTokens = if (isThinkingEnabled) 8192 else 4096,
-                        toolDeclarations = colabMcp.declarations,
-                        maxToolRounds = 4,
-                        onToolCall = { toolName, args -> colabMcp.execute(toolName, args) },
-                        onAccumulatedText = onStreamDelta
-                    )
+                val combinedDeclarations = buildList {
+                    if (colabMcp != null) addAll(colabMcp.declarations)
+                    if (useAutonomousBrowser) addAll(browserTool.declarations)
+                }
+                val (rawReply, modelUsed) = if (combinedDeclarations.isNotEmpty()) {
+                    val systemPromptWithTools = buildString {
+                        append(systemBase)
+                        if (colabMcp != null) append(colabMcp.systemPromptAddendum(isArabic))
+                        if (useAutonomousBrowser) append(browserTool.systemPromptAddendum(isArabic))
+                    }
+                    try {
+                        ai.runChatWithTools(
+                            systemPrompt = systemPromptWithTools,
+                            history = aiHistory,
+                            userContent = userContent,
+                            deepThinking = isThinkingEnabled,
+                            maxTokens = if (isThinkingEnabled) 8192 else 4096,
+                            toolDeclarations = combinedDeclarations,
+                            maxToolRounds = if (useAutonomousBrowser) 6 else 4,
+                            onToolCall = { toolName, args ->
+                                when {
+                                    colabMcp != null && toolName in colabMcp.declaredToolNames ->
+                                        colabMcp.execute(toolName, args)
+                                    useAutonomousBrowser && toolName in browserTool.declaredToolNames ->
+                                        browserTool.execute(toolName, args)
+                                    else -> "ERROR: Unknown tool '$toolName'."
+                                }
+                            },
+                            onAccumulatedText = onStreamDelta
+                        )
+                    } finally {
+                        onBrowserStatus?.invoke(null)
+                    }
                 } else {
                     ai.streamChatReply(
                         systemPrompt = systemBase,
@@ -492,6 +516,18 @@ class GeminiChatReplyRepository(
                     )
                 }
                 val colabRuns = colabMcp?.recordedRuns.orEmpty()
+                val browserSources = if (useAutonomousBrowser) browserTool.recordedSources else webHits.mapIndexed { idx, h ->
+                    com.example.browser.models.WebSource(
+                        index = idx + 1,
+                        title = h.title,
+                        url = h.url,
+                        siteName = h.site,
+                        excerpt = h.snippet,
+                        providerName = "Web"
+                    )
+                }
+                val browserSteps = if (useAutonomousBrowser) browserTool.recordedSteps else emptyList()
+                if (browserSources.isNotEmpty()) AppAnalytics.webSearchUsed()
                 val replyText = if (webHits.isEmpty()) rawReply else rawReply + TinyFishSearchService.toSourcesMarkdown(webHits, isArabic)
                 val replyArabic = containsArabicScript(replyText) || isArabic
                 val derivedTitle = deriveReplyTitle(replyText, userText, replyArabic)
@@ -502,6 +538,7 @@ class GeminiChatReplyRepository(
                             val status = if (run.success) "نجح" else "خطأ"
                             add("Google Colab MCP · ${run.toolName} (${run.runtimeLabel} · ${run.durationMs}ms · $status)")
                         }
+                        browserSteps.forEach { step -> add("تصفح الويب · $step") }
                         if (webHits.isNotEmpty()) {
                             val readNote = if (pageDigests.isNotEmpty()) " وقراءة ${pageDigests.size} صفحات بأمان" else ""
                             add("بحث مباشر في الإنترنت (${webHits.size} نتائج)$readNote")
@@ -514,6 +551,7 @@ class GeminiChatReplyRepository(
                             val status = if (run.success) "OK" else "Error"
                             add("Google Colab MCP · ${run.toolName} (${run.runtimeLabel} · ${run.durationMs}ms · $status)")
                         }
+                        browserSteps.forEach { step -> add("Web browser · $step") }
                         if (webHits.isNotEmpty()) {
                             val readNote = if (pageDigests.isNotEmpty()) " & safely read ${pageDigests.size} page(s)" else ""
                             add("Searched live web (${webHits.size} result(s))$readNote")
@@ -531,13 +569,22 @@ class GeminiChatReplyRepository(
                     replyMode = ReplyMode.CHAT,
                     thinkingNotes = buildThinkingSummary(
                         startedAtMs = startedAt,
-                        enabled = isThinkingEnabled || webHits.isNotEmpty() || colabRuns.isNotEmpty(),
+                        enabled = isThinkingEnabled || browserSources.isNotEmpty() || colabRuns.isNotEmpty(),
                         isArabic = replyArabic,
-                        labelAr = if (colabRuns.isNotEmpty()) "Google Colab MCP" else "تفكير متقدم",
-                        labelEn = if (colabRuns.isNotEmpty()) "Google Colab MCP" else "Deep reasoning",
+                        labelAr = when {
+                            colabRuns.isNotEmpty() -> "Google Colab MCP"
+                            browserSources.isNotEmpty() -> "بحث وتصفح الويب"
+                            else -> "تفكير متقدم"
+                        },
+                        labelEn = when {
+                            colabRuns.isNotEmpty() -> "Google Colab MCP"
+                            browserSources.isNotEmpty() -> "Web research"
+                            else -> "Deep reasoning"
+                        },
                         modelUsed = modelUsed,
                         customSteps = chatSteps
                     ),
+                    webSources = browserSources,
                     completedEditSteps = chatSteps
                 )
             }

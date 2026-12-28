@@ -128,6 +128,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val firebaseService = FirebaseConnectorService()
     private val mapsService = MapsConnectorService()
     private val customConnectorClient = CustomConnectorClient()
+    val browserController = com.example.browser.BrowserController(application, viewModelScope)
 
     private val initialDeviceLanguage = PreferencesRepository.resolveDeviceDefaultLanguage(application)
     private val _uiState = MutableStateFlow(
@@ -147,6 +148,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val historyOwner = MutableStateFlow<String?>(null)
     private var historyLoadJob: Job? = null
     private var pendingWorkspaceAction: (suspend (String) -> Unit)? = null
+    private var pendingWorkspaceUnavailableAction: ((String) -> Unit)? = null
     private var pendingTaskWorkspaceAction: (suspend (String) -> Unit)? = null
     private var pendingConsentScope: WorkspaceAuthScope = WorkspaceAuthScope.DRIVE_AND_COLAB
 
@@ -196,6 +198,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         WebsiteMcpTokenRegistry.clearAll()
         ExternalConnectorCredentials.clearAll()
         CustomConnectorTokenRegistry.clearAll()
+        browserController.clearAllSessionData()
         _uiState.update { it.withFreshChatContext(sessions = emptyList()) }
         if (normalized == null) return
         historyLoadJob = viewModelScope.launch {
@@ -237,6 +240,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         isGhostMode = false,
         isGenerating = false,
         streamingMessageId = null,
+        browserActivity = null,
         pendingImageUri = null,
         pendingImageUris = emptyList(),
         pendingFiles = emptyList(),
@@ -676,7 +680,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val pendingAction = pendingWorkspaceAction
+        val pendingUnavailable = pendingWorkspaceUnavailableAction
         pendingWorkspaceAction = null
+        pendingWorkspaceUnavailableAction = null
         when (outcome) {
             is WorkspaceAuthOutcome.Authorized -> {
                 if (pendingAction != null) {
@@ -698,10 +704,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     ensureGoogleWorkspaceAuthorized(
                         scope = WorkspaceAuthScope.DRIVE_ONLY,
                         silentOnly = false,
+                        onUnavailable = pendingUnavailable,
                         onAuthorized = pendingAction
                     )
                 } else {
                     _uiState.update { it.copy(statusBannerMessage = outcome.message) }
+                    pendingUnavailable?.invoke(outcome.message)
                 }
             }
         }
@@ -711,6 +719,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         scope: WorkspaceAuthScope = WorkspaceAuthScope.DRIVE_AND_COLAB,
         silentOnly: Boolean,
         fallbackToDriveOnUnavailable: Boolean = false,
+        onUnavailable: ((String) -> Unit)? = null,
         onAuthorized: (suspend (String) -> Unit)? = null
     ) {
         viewModelScope.launch {
@@ -722,12 +731,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     if (!silentOnly) {
                         pendingConsentScope = scope
                         pendingWorkspaceAction = onAuthorized
+                        pendingWorkspaceUnavailableAction = onUnavailable
                         _uiState.update {
                             it.copy(
                                 pendingConsentId = UUID.randomUUID().toString(),
                                 pendingConsentIntentSender = outcome.intentSender
                             )
                         }
+                    } else {
+                        onUnavailable?.invoke("Authorization required.")
                     }
                 }
                 is WorkspaceAuthOutcome.Unavailable -> {
@@ -739,10 +751,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             scope = WorkspaceAuthScope.DRIVE_ONLY,
                             silentOnly = silentOnly,
                             fallbackToDriveOnUnavailable = false,
+                            onUnavailable = onUnavailable,
                             onAuthorized = onAuthorized
                         )
-                    } else if (!silentOnly) {
-                        _uiState.update { it.copy(statusBannerMessage = outcome.message) }
+                    } else {
+                        if (!silentOnly) {
+                            _uiState.update { it.copy(statusBannerMessage = outcome.message) }
+                        }
+                        onUnavailable?.invoke(outcome.message)
                     }
                 }
             }
@@ -3228,7 +3244,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 } else nextSessions,
                 isGenerating = false,
-                streamingMessageId = null
+                streamingMessageId = null,
+                browserActivity = null
             )
         }
     }
@@ -3249,16 +3266,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun sendVoiceTranscript(transcript: String, onReplyReady: ((ChatMessage) -> Unit)? = null) {
+    fun sendVoiceTranscript(
+        transcript: String,
+        onVoiceStreamDelta: ((String) -> Unit)? = null,
+        onReplyReady: ((ChatMessage) -> Unit)? = null,
+        onVoiceTurnFailed: ((String) -> Unit)? = null
+    ) {
         val trimmed = transcript.trim()
-        if (trimmed.isEmpty() || _uiState.value.isGenerating) return
+        if (trimmed.isEmpty() || _uiState.value.isGenerating) {
+            onVoiceTurnFailed?.invoke("")
+            return
+        }
         sendMessageInternal(
             text = trimmed,
             imageUris = emptyList(),
             attachedFiles = emptyList(),
             modeOverride = null,
             isVoiceTurn = true,
-            onReplyReady = onReplyReady
+            onReplyReady = onReplyReady,
+            onVoiceStreamDelta = onVoiceStreamDelta,
+            onVoiceTurnFailed = onVoiceTurnFailed
         )
     }
 
@@ -3269,6 +3296,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         modeOverride: ReplyMode?,
         isVoiceTurn: Boolean = false,
         onReplyReady: ((ChatMessage) -> Unit)?,
+        onVoiceStreamDelta: ((String) -> Unit)? = null,
+        onVoiceTurnFailed: ((String) -> Unit)? = null,
         clearComposer: Boolean = !isVoiceTurn,
         retryOf: ChatMessage? = null,
         retryOptions: TurnOptions? = null,
@@ -3284,11 +3313,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val activeMode = modeOverride ?: currentState.replyMode
         if (retryOf == null && dailyLimitReached(activeMode, isVoiceTurn, createImageActive)) {
             val isAr = prefs.language == AppLanguage.ARABIC
+            val limitMsg = if (isAr) {
+                "وصلت للحد اليومي لخطتك. يتجدد غداً أو رقِّ خطتك."
+            } else {
+                "Daily limit reached. Resets tomorrow, or upgrade your plan."
+            }
             android.widget.Toast.makeText(
                 getApplication(),
-                if (isAr) "وصلت للحد اليومي لخطتك. يتجدد غداً أو رقِّ خطتك." else "Daily limit reached. Resets tomorrow, or upgrade your plan.",
+                limitMsg,
                 android.widget.Toast.LENGTH_LONG
             ).show()
+            if (isVoiceTurn) {
+                onVoiceTurnFailed?.invoke(limitMsg)
+            }
             return
         }
         // Auto-activate Google Colab MCP and request OAuth consent cleanly if the user asks to
@@ -3312,10 +3349,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     )
                 }
-                ensureGoogleWorkspaceAuthorized(
-                    scope = WorkspaceAuthScope.COLAB_ONLY,
-                    silentOnly = false
-                ) {
+                val resumeTurn: () -> Unit = {
                     sendMessageInternal(
                         text = text,
                         imageUris = imageUris,
@@ -3323,11 +3357,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         modeOverride = modeOverride,
                         isVoiceTurn = isVoiceTurn,
                         onReplyReady = onReplyReady,
+                        onVoiceStreamDelta = onVoiceStreamDelta,
+                        onVoiceTurnFailed = onVoiceTurnFailed,
                         clearComposer = clearComposer,
                         retryOf = retryOf,
                         retryOptions = retryOptions,
                         skipColabAuthPrompt = true
                     )
+                }
+                ensureGoogleWorkspaceAuthorized(
+                    scope = WorkspaceAuthScope.COLAB_ONLY,
+                    silentOnly = false,
+                    onUnavailable = { resumeTurn() }
+                ) {
+                    resumeTurn()
                 }
                 return
             }
@@ -3648,6 +3691,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
         fun upsertLiveStreamText(accumulated: String) {
             if (accumulated.isEmpty()) return
+            if (isVoiceTurn) {
+                onVoiceStreamDelta?.invoke(accumulated)
+            }
             val ts = System.currentTimeMillis()
             val liveIsArabic = containsArabic(accumulated) || containsArabic(text)
             _uiState.update { state ->
@@ -3839,6 +3885,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
+                val turnBrowserTool = browserController.createTool(
+                    onActivity = { activity ->
+                        _uiState.update { it.copy(browserActivity = activity) }
+                    }
+                )
                 val reply = replyRepository.generateReply(
                     userText = promptForModel,
                     hasImage = imageUris.isNotEmpty(),
@@ -3859,8 +3910,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     connectedStoreUrl = prefs.connectedStoreUrl,
                     websiteMcp = websiteMcpAgent,
                     colabMcp = colabMcpAgent,
+                    browserTool = turnBrowserTool,
                     history = historySnapshot,
-                    onStreamDelta = { accumulated -> upsertLiveStreamText(accumulated) }
+                    onStreamDelta = { accumulated -> upsertLiveStreamText(accumulated) },
+                    onBrowserStatus = { activity ->
+                        _uiState.update { it.copy(browserActivity = activity) }
+                    }
                 )
                 val replyLangs = reply.detectedLanguages.ifEmpty {
                     detectLanguagesInText(reply.text)
@@ -4000,7 +4055,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     shoppingResults = reply.shoppingResults,
                     sellerListing = reply.sellerListing,
                     knowledgePanel = reply.knowledgePanel,
-                    gmailInboxWidget = inlineGmailWidget
+                    gmailInboxWidget = inlineGmailWidget,
+                    webSources = reply.webSources
                 )
                 val replaceExisting = hasTextToStream || insertedLiveBubble
                 _uiState.update { state ->
@@ -4013,7 +4069,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         state.copy(
                             ghostMessages = nextGhost,
                             isGenerating = false,
-                            streamingMessageId = null
+                            streamingMessageId = null,
+                            browserActivity = null
                         )
                     } else {
                         val updated = state.sessions.map { session ->
@@ -4034,7 +4091,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         state.copy(
                             sessions = updated,
                             isGenerating = false,
-                            streamingMessageId = null
+                            streamingMessageId = null,
+                            browserActivity = null
                         )
                     }
                 }
@@ -4084,6 +4142,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     errorDetail = note,
                     customBodyOverride = preservedText
                 )
+                if (isVoiceTurn) onVoiceTurnFailed?.invoke(note)
             } catch (e: TimeoutCancellationException) {
                 AppLog.e("ChatViewModel", "Gemini generation timed out after fallback", e)
                 AppAnalytics.errorOccurred(AppError.TIMEOUT)
@@ -4098,6 +4157,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     isVoiceTurn = isVoiceTurn,
                     errorDetail = errText
                 )
+                if (isVoiceTurn) onVoiceTurnFailed?.invoke(errText)
             } catch (e: CancellationException) {
                 _uiState.update { state ->
                     val clearLive: (ChatMessage) -> ChatMessage = { msg ->
@@ -4109,7 +4169,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             if (s.id == state.activeSessionId) s.copy(messages = s.messages.map(clearLive)) else s
                         },
                         isGenerating = false,
-                        streamingMessageId = null
+                        streamingMessageId = null,
+                        browserActivity = null
                     )
                 }
                 throw e
@@ -4130,6 +4191,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     isVoiceTurn = isVoiceTurn,
                     errorDetail = detail
                 )
+                if (isVoiceTurn) onVoiceTurnFailed?.invoke(detail)
             } finally {
                 if (replyJob?.isActive != true) {
                     GenerationKeepAliveService.onStopRequested = null
@@ -4199,6 +4261,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     isGenerating = false,
                     streamingMessageId = null,
+                    browserActivity = null,
                     voiceState = nextVoice,
                     statusBannerMessage = errorDetail
                 )
@@ -4518,6 +4581,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         replyJob?.cancel()
         pendingWorkspaceAction = null
+        pendingWorkspaceUnavailableAction = null
         pendingTaskWorkspaceAction = null
         pendingConsentScope = WorkspaceAuthScope.DRIVE_AND_COLAB
         GoogleWorkspaceAuthManager.clearCachedToken()
@@ -4550,6 +4614,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         replyJob?.cancel()
         historyLoadJob?.cancel()
         pendingWorkspaceAction = null
+        pendingWorkspaceUnavailableAction = null
         pendingTaskWorkspaceAction = null
         pendingConsentScope = WorkspaceAuthScope.DRIVE_AND_COLAB
         GoogleWorkspaceAuthManager.clearCachedToken()

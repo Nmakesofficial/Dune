@@ -179,6 +179,23 @@ class ChatHistoryStore(context: Context) {
                     .put("path", g.localFilePath ?: JSONObject.NULL)
             )
         }
+        if (m.webSources.isNotEmpty()) {
+            o.put("sources", JSONArray().also { arr ->
+                m.webSources.forEach { s ->
+                    arr.put(
+                        JSONObject()
+                            .put("idx", s.index)
+                            .put("title", s.title)
+                            .put("url", s.url)
+                            .put("site", s.siteName)
+                            .put("excerpt", s.excerpt)
+                            .put("pub", s.publishedDate ?: JSONObject.NULL)
+                            .put("ts", s.retrievedAtMillis)
+                            .put("prov", s.providerName)
+                    )
+                }
+            })
+        }
         return o
     }
 
@@ -242,6 +259,27 @@ class ChatHistoryStore(context: Context) {
                 localFilePath = if (g.isNull("path")) null else g.optString("path")
             )
         }
+        val webSources = o.optJSONArray("sources")?.let { arr ->
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optJSONObject(i) ?: continue
+                    val url = s.optString("url")
+                    if (url.isBlank()) continue
+                    add(
+                        com.example.browser.models.WebSource(
+                            index = s.optInt("idx", i + 1),
+                            title = s.optString("title"),
+                            url = url,
+                            siteName = s.optString("site"),
+                            excerpt = s.optString("excerpt"),
+                            publishedDate = if (s.isNull("pub")) null else s.optString("pub"),
+                            retrievedAtMillis = s.optLong("ts", 0L),
+                            providerName = s.optString("prov")
+                        )
+                    )
+                }
+            }
+        }.orEmpty()
         return ChatMessage(
             id = o.getString("id"),
             role = enumOrDefault(o.optString("role"), ChatRole.USER),
@@ -261,6 +299,7 @@ class ChatHistoryStore(context: Context) {
             storyPaper = story,
             completedEditSteps = o.optJSONArray("steps").toStrings(),
             generatedImage = image,
+            webSources = webSources,
             isFailed = o.optBoolean("failed")
         )
     }

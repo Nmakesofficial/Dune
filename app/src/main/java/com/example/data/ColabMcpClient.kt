@@ -68,8 +68,8 @@ class ColabMcpClient(
     companion object {
         const val DEFAULT_MCP_ENDPOINT = "https://colaboratory.googleapis.com/mcp"
         private const val PROTOCOL_VERSION = "2024-11-05"
-        private const val CONNECT_TIMEOUT_MS = 15_000
-        private const val READ_TIMEOUT_MS = 90_000
+        private const val CONNECT_TIMEOUT_MS = 12_000
+        private const val READ_TIMEOUT_MS = 40_000
 
         internal fun resolveDefaultQuotaProjectId(): String? =
             runCatching { Firebase.app.options.projectId?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
@@ -458,7 +458,7 @@ class ColabMcpClient(
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
             val rawBody = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
 
-            if (status == 404 || status == 410) {
+            if ((status == 404 || status == 410) && !mcpSessionId.isNullOrBlank()) {
                 throw McpSessionExpiredException("Colab MCP session expired ($status).")
             }
             if (status !in 200..299) {
@@ -472,6 +472,7 @@ class ColabMcpClient(
                 val message = when (status) {
                     401 -> "Colab MCP authorization expired (401). Please reconnect Colab MCP. $detail"
                     403 -> "Colab MCP access denied (403). Enable the Colaboratory API and OAuth scope in Google Cloud Console. $detail"
+                    404 -> "Colab MCP endpoint not found (404). Make sure Google Colab MCP / Colaboratory API is enabled for your account. $detail"
                     else -> "Colab MCP HTTP $status: $detail"
                 }
                 throw GoogleWorkspaceHttpException(status, message.trim())

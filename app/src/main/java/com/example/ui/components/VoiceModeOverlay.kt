@@ -260,11 +260,11 @@ fun VoiceModeOverlay(
                     .fillMaxWidth(0.76f)
                     .aspectRatio(1f)
                     .clickable(
-                        enabled = hasMicPermission && isRecognitionAvailable && !isProcessing,
+                        enabled = hasMicPermission && isRecognitionAvailable,
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {
-                            if (isSpeaking) onStopSpeaking() else onToggleListening()
+                            if (isSpeaking || isProcessing) onStopSpeaking() else onToggleListening()
                         }
                     ),
                 contentAlignment = Alignment.Center
@@ -611,14 +611,14 @@ fun VoiceModeOverlay(
                             }
                         )
                         .clickable(
-                            enabled = !isProcessing && (isSpeaking || (hasMicPermission && isRecognitionAvailable)),
+                            enabled = isSpeaking || isProcessing || (hasMicPermission && isRecognitionAvailable),
                             role = Role.Button,
                             onClick = {
-                                if (isSpeaking) onStopSpeaking() else onToggleListening()
+                                if (isSpeaking || isProcessing) onStopSpeaking() else onToggleListening()
                             }
                         )
                         .semantics { contentDescription = actionCd }
-                        .testTag(if (isSpeaking) "voice_stop_speaking_button" else "voice_orb_button"),
+                        .testTag(if (isSpeaking || isProcessing) "voice_stop_speaking_button" else "voice_orb_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     when {

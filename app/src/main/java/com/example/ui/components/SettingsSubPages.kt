@@ -1,12 +1,19 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,23 +32,34 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.Slider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -55,6 +73,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -68,7 +88,7 @@ import com.example.model.AppThemeMode
 import com.example.model.ArabicFontStyle
 import com.example.model.EnglishFontStyle
 import com.example.model.DunePreferences
-import com.example.model.SystemVoiceOption
+import com.example.model.VoicePace
 import com.example.model.VoicePreset
 import com.example.ui.theme.AlexandriaFontFamily
 import com.example.ui.theme.AlmaraiFontFamily
@@ -619,546 +639,679 @@ private fun LanguageChoiceCard(
 }
 
 // ============================================================================
-// 2) VOICE & AUDIO — Minimal soft-premium side-scroll tones (auto-play on change),
-//    grouped speech languages card, and single TTS voices entry opening sub-page
+// 2) VOICE & DICTATION — Minimal centered waveform pager, Auto language steppers,
+//    Pace selector, Dictation language, and Privacy settings row (no local TTS)
 // ============================================================================
 @Composable
 internal fun VoiceSubPage(
     preferences: DunePreferences,
-    isGhostMode: Boolean,
-    availableSystemVoices: List<SystemVoiceOption>,
     isArabic: Boolean,
     uiFont: FontFamily,
-    onVoicePresetChanged: (VoicePreset) -> Unit,
+    onVoicePresetChanged: (VoicePreset, Boolean) -> Unit,
+    onVoiceLanguageAutoChanged: (Boolean) -> Unit,
     onVoiceLanguageChanged: (AppLanguage) -> Unit,
-    onOpenTtsVoicesPage: () -> Unit,
+    onVoicePaceChanged: (VoicePace) -> Unit,
+    onDictationLanguageAutoChanged: (Boolean) -> Unit,
+    onDictationLanguageChanged: (AppLanguage) -> Unit,
+    onOpenPrivacySettings: () -> Unit
+) {
+    val colors = DuneTheme.colors
+    val scope = rememberCoroutineScope()
+    val presets = VoicePreset.entries
+    val initialIndex = remember { presets.indexOf(preferences.voicePreset).coerceAtLeast(0) }
+    val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { presets.size })
+    var isPreviewAnimating by remember { mutableStateOf(false) }
+
+    // Sync pager if preference updates externally
+    LaunchedEffect(preferences.voicePreset) {
+        val target = presets.indexOf(preferences.voicePreset).coerceAtLeast(0)
+        if (pagerState.settledPage != target) {
+            pagerState.animateScrollToPage(target)
+        }
+    }
+
+    // Update saved voice preset when user swipes (do not auto-play on initial open)
+    LaunchedEffect(pagerState) {
+        var firstEmission = true
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { page ->
+                if (firstEmission) {
+                    firstEmission = false
+                } else {
+                    val preset = presets[page]
+                    if (preset != preferences.voicePreset) {
+                        onVoicePresetChanged(preset, false)
+                    }
+                }
+            }
+    }
+
+    var activePicker by remember { mutableStateOf<VoicePickerTarget?>(null) }
+
+    val discBg = if (colors.isDark) Color(0xFF17161C) else Color(0xFFF0EEF8)
+    val accentBar = if (colors.isDark) Color(0xFFB3A6E8) else Color(0xFF6B5CE7)
+    val inactiveDot = colors.muted.copy(alpha = if (colors.isDark) 0.42f else 0.35f)
+    val dividerColor = colors.inputBorder.copy(alpha = if (colors.isDark) 0.28f else 0.52f)
+
+    // Language options: null represents "Auto"
+    val languageOptions: List<AppLanguage?> = remember { listOf(null) + AppLanguage.entries }
+    val currentVoiceLangOption: AppLanguage? = if (preferences.voiceLanguageAuto) null else preferences.voiceLanguage
+    val currentDictationLangOption: AppLanguage? = if (preferences.dictationLanguageAuto) null else preferences.dictationLanguage
+
+    val voiceLangLabel = currentVoiceLangOption?.nativeLabel ?: if (isArabic) "تلقائي" else "Auto"
+    val dictationLangLabel = currentDictationLangOption?.nativeLabel ?: if (isArabic) "تلقائي" else "Auto"
+    val paceLabel = voicePaceLabel(preferences.voicePace, isArabic)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .verticalScroll(rememberScrollState())
+            .testTag("voice_settings_page")
+    ) {
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Text(
+            text = if (isArabic) "وضع الصوت" else "Voice mode",
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontFamily = uiFont,
+                fontWeight = FontWeight.Normal,
+                fontSize = 15.5.sp,
+                letterSpacing = 0.sp
+            ),
+            color = colors.muted,
+            modifier = Modifier.padding(horizontal = 24.dp)
+        )
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        // Swipeable Hero Voice Disc Pager
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("voice_preset_pager")
+        ) { page ->
+            val preset = presets[page]
+            val isCurrent = pagerState.currentPage == page
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                VoiceWaveformDisc(
+                    preset = preset,
+                    discBg = discBg,
+                    barColor = accentBar,
+                    isAnimating = isPreviewAnimating && isCurrent,
+                    contentDescription = if (isArabic) {
+                        "معاينة صوت ${voicePresetLabel(preset, true)}"
+                    } else {
+                        "Preview ${voicePresetLabel(preset, false)} voice"
+                    },
+                    onClick = {
+                        isPreviewAnimating = true
+                        onVoicePresetChanged(preset, true)
+                    },
+                    modifier = Modifier.testTag("voice_preset_${preset.name.lowercase()}")
+                )
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                Text(
+                    text = voicePresetLabel(preset, isArabic),
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontFamily = uiFont,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 23.sp,
+                        letterSpacing = (-0.2).sp
+                    ),
+                    color = colors.headingInk,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        // Centered Pager Indicator Dots
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            presets.forEachIndexed { idx, _ ->
+                val selected = pagerState.currentPage == idx
+                val dotColor by animateColorAsState(
+                    targetValue = if (selected) accentBar else inactiveDot,
+                    animationSpec = tween(180),
+                    label = "voice_dot_color"
+                )
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(width = 22.dp, height = 28.dp)
+                        .clickable(role = Role.Tab) {
+                            scope.launch { pagerState.animateScrollToPage(idx) }
+                        }
+                        .testTag("voice_preset_dot_$idx"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+        HorizontalDivider(
+            color = dividerColor,
+            thickness = 0.75.dp,
+            modifier = Modifier.padding(horizontal = 24.dp)
+        )
+
+        // Voice mode Language stepper (Auto by default, no Beta badge)
+        VoiceStepperRow(
+            valueText = voiceLangLabel,
+            labelText = if (isArabic) "اللغة" else "Language",
+            uiFont = uiFont,
+            rowTag = "voice_language_row",
+            prevTag = "voice_language_prev",
+            nextTag = "voice_language_next",
+            onPrevious = {
+                val idx = languageOptions.indexOf(currentVoiceLangOption).coerceAtLeast(0)
+                val prev = languageOptions[(idx - 1 + languageOptions.size) % languageOptions.size]
+                if (prev == null) onVoiceLanguageAutoChanged(true) else onVoiceLanguageChanged(prev)
+            },
+            onNext = {
+                val idx = languageOptions.indexOf(currentVoiceLangOption).coerceAtLeast(0)
+                val next = languageOptions[(idx + 1) % languageOptions.size]
+                if (next == null) onVoiceLanguageAutoChanged(true) else onVoiceLanguageChanged(next)
+            },
+            onOpenPicker = { activePicker = VoicePickerTarget.VOICE_LANGUAGE }
+        )
+
+        HorizontalDivider(
+            color = dividerColor,
+            thickness = 0.75.dp,
+            modifier = Modifier.padding(horizontal = 24.dp)
+        )
+
+        // Voice mode Pace stepper
+        val paces = VoicePace.entries
+        VoiceStepperRow(
+            valueText = paceLabel,
+            labelText = if (isArabic) "السرعة" else "Pace",
+            uiFont = uiFont,
+            rowTag = "voice_pace_row",
+            prevTag = "voice_pace_prev",
+            nextTag = "voice_pace_next",
+            onPrevious = {
+                val idx = paces.indexOf(preferences.voicePace).coerceAtLeast(0)
+                onVoicePaceChanged(paces[(idx - 1 + paces.size) % paces.size])
+            },
+            onNext = {
+                val idx = paces.indexOf(preferences.voicePace).coerceAtLeast(0)
+                onVoicePaceChanged(paces[(idx + 1) % paces.size])
+            },
+            onOpenPicker = { activePicker = VoicePickerTarget.PACE }
+        )
+
+        HorizontalDivider(
+            color = dividerColor,
+            thickness = 0.75.dp,
+            modifier = Modifier.padding(horizontal = 24.dp)
+        )
+
+        Spacer(modifier = Modifier.height(22.dp))
+
+        // Dictation section
+        Text(
+            text = if (isArabic) "الإملاء الصوتي" else "Dictation",
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontFamily = uiFont,
+                fontWeight = FontWeight.Normal,
+                fontSize = 15.5.sp,
+                letterSpacing = 0.sp
+            ),
+            color = colors.muted,
+            modifier = Modifier.padding(horizontal = 24.dp)
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        VoiceStepperRow(
+            valueText = dictationLangLabel,
+            labelText = if (isArabic) "اللغة" else "Language",
+            uiFont = uiFont,
+            rowTag = "dictation_language_row",
+            prevTag = "dictation_language_prev",
+            nextTag = "dictation_language_next",
+            onPrevious = {
+                val idx = languageOptions.indexOf(currentDictationLangOption).coerceAtLeast(0)
+                val prev = languageOptions[(idx - 1 + languageOptions.size) % languageOptions.size]
+                if (prev == null) onDictationLanguageAutoChanged(true) else onDictationLanguageChanged(prev)
+            },
+            onNext = {
+                val idx = languageOptions.indexOf(currentDictationLangOption).coerceAtLeast(0)
+                val next = languageOptions[(idx + 1) % languageOptions.size]
+                if (next == null) onDictationLanguageAutoChanged(true) else onDictationLanguageChanged(next)
+            },
+            onOpenPicker = { activePicker = VoicePickerTarget.DICTATION_LANGUAGE }
+        )
+
+        HorizontalDivider(
+            color = dividerColor,
+            thickness = 0.75.dp,
+            modifier = Modifier.padding(horizontal = 24.dp)
+        )
+
+        // Privacy settings row
+        Row(
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .fillMaxWidth()
+                .clickable(role = Role.Button, onClick = onOpenPrivacySettings)
+                .padding(horizontal = 24.dp, vertical = 22.dp)
+                .testTag("voice_privacy_settings_row"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.PrivacyTip,
+                contentDescription = null,
+                tint = colors.headingInk,
+                modifier = Modifier.size(22.dp)
+            )
+            Text(
+                text = if (isArabic) "إعدادات الخصوصية" else "Privacy settings",
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontFamily = uiFont,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 17.sp,
+                    letterSpacing = 0.sp
+                ),
+                color = colors.headingInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = colors.muted.copy(alpha = 0.85f),
+                modifier = Modifier.size(22.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(28.dp))
+    }
+
+    // Minimal selection dialog when tapping a stepper row's center
+    activePicker?.let { target ->
+        val title = when (target) {
+            VoicePickerTarget.VOICE_LANGUAGE -> if (isArabic) "لغة وضع الصوت" else "Voice language"
+            VoicePickerTarget.DICTATION_LANGUAGE -> if (isArabic) "لغة الإملاء الصوتي" else "Dictation language"
+            VoicePickerTarget.PACE -> if (isArabic) "سرعة الصوت" else "Pace"
+        }
+        AlertDialog(
+            onDismissRequest = { activePicker = null },
+            containerColor = if (colors.isDark) Color(0xFF18181A) else colors.surface,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = uiFont,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = colors.headingInk
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    when (target) {
+                        VoicePickerTarget.PACE -> {
+                            VoicePace.entries.forEach { pace ->
+                                val picked = preferences.voicePace == pace
+                                VoicePickerOptionRow(
+                                    label = voicePaceLabel(pace, isArabic),
+                                    selected = picked,
+                                    accentColor = accentBar,
+                                    uiFont = uiFont,
+                                    onClick = {
+                                        onVoicePaceChanged(pace)
+                                        activePicker = null
+                                    }
+                                )
+                            }
+                        }
+                        VoicePickerTarget.VOICE_LANGUAGE,
+                        VoicePickerTarget.DICTATION_LANGUAGE -> {
+                            val isVoice = target == VoicePickerTarget.VOICE_LANGUAGE
+                            val isAutoPicked = if (isVoice) preferences.voiceLanguageAuto else preferences.dictationLanguageAuto
+                            val activeLang = if (isVoice) preferences.voiceLanguage else preferences.dictationLanguage
+
+                            VoicePickerOptionRow(
+                                label = if (isArabic) "تلقائي" else "Auto",
+                                selected = isAutoPicked,
+                                accentColor = accentBar,
+                                uiFont = uiFont,
+                                onClick = {
+                                    if (isVoice) onVoiceLanguageAutoChanged(true) else onDictationLanguageAutoChanged(true)
+                                    activePicker = null
+                                }
+                            )
+                            AppLanguage.entries.forEach { lang ->
+                                VoicePickerOptionRow(
+                                    label = lang.nativeLabel,
+                                    selected = !isAutoPicked && activeLang == lang,
+                                    accentColor = accentBar,
+                                    uiFont = if (lang == AppLanguage.ARABIC) DuneTheme.fonts.arabic else DuneTheme.fonts.latin,
+                                    onClick = {
+                                        if (isVoice) onVoiceLanguageChanged(lang) else onDictationLanguageChanged(lang)
+                                        activePicker = null
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { activePicker = null }) {
+                    Text(
+                        text = if (isArabic) "إغلاق" else "Close",
+                        fontFamily = uiFont,
+                        color = colors.headingInk
+                    )
+                }
+            }
+        )
+    }
+}
+
+private enum class VoicePickerTarget {
+    VOICE_LANGUAGE,
+    PACE,
+    DICTATION_LANGUAGE
+}
+
+@Composable
+private fun VoiceWaveformDisc(
+    preset: VoicePreset,
+    discBg: Color,
+    barColor: Color,
+    isAnimating: Boolean,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val baseHeights = remember(preset) {
+        when (preset) {
+            VoicePreset.WARM -> listOf(0.28f, 0.56f, 0.88f, 0.56f, 0.28f)
+            VoicePreset.CLEAR -> listOf(0.36f, 0.70f, 0.92f, 0.50f, 0.30f)
+            VoicePreset.CALM -> listOf(0.24f, 0.44f, 0.68f, 0.44f, 0.24f)
+            VoicePreset.DEEP -> listOf(0.34f, 0.60f, 0.82f, 0.66f, 0.38f)
+        }
+    }
+    val phase = if (isAnimating) {
+        val transition = rememberInfiniteTransition(label = "voice_disc_wave")
+        val value by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "wave_phase"
+        )
+        value
+    } else {
+        0f
+    }
+
+    Box(
+        modifier = modifier
+            .size(174.dp)
+            .clip(CircleShape)
+            .background(discBg)
+            .semantics { this.contentDescription = contentDescription }
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.height(68.dp)
+        ) {
+            baseHeights.forEachIndexed { idx, base ->
+                val animatedFactor = if (isAnimating) {
+                    val offset = sin((phase * 2f * PI + idx * 0.9f).toDouble()).toFloat()
+                    (base + offset * 0.14f).coerceIn(0.18f, 1f)
+                } else {
+                    base
+                }
+                Box(
+                    modifier = Modifier
+                        .width(6.dp)
+                        .fillMaxHeight(animatedFactor)
+                        .clip(CircleShape)
+                        .background(barColor)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceStepperRow(
+    valueText: String,
+    labelText: String,
+    uiFont: FontFamily,
+    rowTag: String,
+    prevTag: String,
+    nextTag: String,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onOpenPicker: () -> Unit
+) {
+    val colors = DuneTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 10.dp)
+            .testTag(rowTag),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(
+            onClick = onPrevious,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag(prevTag)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                contentDescription = null,
+                tint = colors.muted.copy(alpha = 0.85f),
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(role = Role.Button, onClick = onOpenPicker)
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontFamily = uiFont,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 17.sp,
+                    letterSpacing = 0.sp
+                ),
+                color = colors.headingInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = labelText,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontFamily = uiFont,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 16.sp,
+                    letterSpacing = 0.sp
+                ),
+                color = colors.muted,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        IconButton(
+            onClick = onNext,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag(nextTag)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = colors.muted.copy(alpha = 0.85f),
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoicePickerOptionRow(
+    label: String,
+    selected: Boolean,
+    accentColor: Color,
+    uiFont: FontFamily,
+    onClick: () -> Unit
+) {
+    val colors = DuneTheme.colors
+    Row(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontFamily = uiFont,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontSize = 16.sp
+            ),
+            color = if (selected) colors.headingInk else colors.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+// ============================================================================
+// 2B) VOICE PRIVACY SETTINGS — Flat sub-page opened from "Privacy settings"
+// ============================================================================
+@Composable
+internal fun VoicePrivacySubPage(
+    preferences: DunePreferences,
+    isGhostMode: Boolean,
+    isArabic: Boolean,
+    uiFont: FontFamily,
     onDontShareVoiceChanged: (Boolean) -> Unit,
     onAutoReadChanged: (Boolean) -> Unit,
     onAutoSendChanged: (Boolean) -> Unit,
     onToggleGhostMode: () -> Unit
 ) {
-    val soft = rememberSoftPremiumTokens()
-    val fonts = DuneTheme.fonts
-    val currentVoiceLabel = remember(preferences.selectedSystemVoiceName, availableSystemVoices, isArabic) {
-        if (preferences.selectedSystemVoiceName.isBlank()) {
-            if (isArabic) "تلقائي" else "Auto"
-        } else {
-            availableSystemVoices.firstOrNull { it.name == preferences.selectedSystemVoiceName }?.label
-                ?: preferences.selectedSystemVoiceName
-        }
-    }
+    val colors = DuneTheme.colors
+    val dividerColor = colors.inputBorder.copy(alpha = if (colors.isDark) 0.28f else 0.52f)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(colors.background)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp)
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .testTag("voice_privacy_settings_page")
     ) {
-        // Horizontal side-scroll Voice Tone Preset Cards (auto-plays preview immediately on tap)
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SettingsGroupLabel(
-                text = if (isArabic) "نبرة الصوت" else "Voice personality",
-                subtitle = if (isArabic) "اسحب جانبياً واضغط للاستماع تلقائياً" else "Swipe & tap any voice to preview automatically",
-                uiFont = uiFont
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                VoicePreset.entries.forEach { preset ->
-                    val picked = preferences.voicePreset == preset
-                    val desc = when (preset) {
-                        VoicePreset.WARM -> if (isArabic) "طبيعي وودود" else "Natural & friendly"
-                        VoicePreset.CLEAR -> if (isArabic) "واضح وسريع" else "Crisp & brisk"
-                        VoicePreset.CALM -> if (isArabic) "بطيء وهادئ" else "Slow & soothing"
-                        VoicePreset.DEEP -> if (isArabic) "عميق ومتزن" else "Rich & steady"
-                    }
-                    val cardBg = if (picked) soft.primaryBg else soft.cardSurface
-                    val titleInk = if (picked) soft.primaryInk else soft.inkPrimary
-                    val subInk = if (picked) soft.primaryInk.copy(alpha = 0.72f) else soft.inkMuted
-                    val iconWellBg = if (picked) soft.primaryInk.copy(alpha = 0.14f) else soft.iconWell
-
-                    Column(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .width(138.dp)
-                            .softPremiumSurface(
-                                tokens = soft,
-                                cornerRadius = 22.dp,
-                                backgroundColor = cardBg,
-                                elevation = if (picked && !soft.isDark) 8.dp else soft.smallShadow,
-                                borderColor = if (picked) soft.primaryBg else soft.hairline,
-                                borderWidth = if (picked) 1.dp else 0.6.dp
-                            )
-                            .clickable(role = Role.RadioButton) { onVoicePresetChanged(preset) }
-                            .padding(14.dp)
-                            .testTag("voice_preset_${preset.name.lowercase()}"),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(iconWellBg),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (picked) Icons.Outlined.VolumeUp else Icons.Outlined.GraphicEq,
-                                    contentDescription = null,
-                                    tint = titleInk,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                            if (picked) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .clip(CircleShape)
-                                        .background(soft.primaryInk),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = soft.primaryBg,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .clip(CircleShape)
-                                        .border(1.dp, soft.hairline, CircleShape)
-                                )
-                            }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = voicePresetLabel(preset, isArabic),
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontFamily = uiFont,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 15.sp,
-                                    letterSpacing = 0.sp
-                                ),
-                                color = titleInk,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Text(
-                                text = desc,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = uiFont,
-                                    fontSize = 11.5.sp,
-                                    letterSpacing = 0.sp
-                                ),
-                                color = subInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Single clickable card opening the dedicated Device TTS Voices page
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SettingsGroupLabel(
-                text = if (isArabic) "أصوات الجهاز المثبتة (TTS)" else "Installed device voices",
-                uiFont = uiFont
-            )
-            SettingsGroupedCard {
-                Row(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .fillMaxWidth()
-                        .clickable(role = Role.Button, onClick = onOpenTtsVoicesPage)
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                        .testTag("settings_open_tts_voices_card"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    SoftPremiumIconWell(size = 38.dp, cornerRadius = 12.dp) {
-                        Icon(
-                            imageVector = Icons.Outlined.RecordVoiceOver,
-                            contentDescription = null,
-                            tint = soft.inkPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = if (isArabic) "جميع أصوات TTS" else "All TTS voices",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontFamily = uiFont,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.5.sp,
-                                letterSpacing = 0.sp
-                            ),
-                            color = soft.inkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (availableSystemVoices.isEmpty()) {
-                                if (isArabic) "$currentVoiceLabel · الافتراضي للنظام" else "$currentVoiceLabel · System default"
-                            } else {
-                                if (isArabic) "$currentVoiceLabel · ${availableSystemVoices.size} صوت متاح" else "$currentVoiceLabel · ${availableSystemVoices.size} available"
-                            },
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = uiFont,
-                                fontSize = 12.sp,
-                                letterSpacing = 0.sp
-                            ),
-                            color = soft.inkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = soft.inkMuted,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
-        }
-
-        // Grouped vertical card listing all 9 Speech Languages by name
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SettingsGroupLabel(
-                text = if (isArabic) "لغة الاستماع والنطق" else "Speech language",
-                subtitle = if (isArabic) "اختر لغة المحادثة الصوتية والإملاء" else "Select language for voice & dictation",
-                uiFont = uiFont
-            )
-            SettingsGroupedCard {
-                AppLanguage.entries.forEachIndexed { idx, lang ->
-                    val picked = preferences.voiceLanguage == lang
-                    val secondaryName = speechLanguageSubtitle(lang, isArabic)
-                    Row(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .fillMaxWidth()
-                            .clickable(role = Role.RadioButton) { onVoiceLanguageChanged(lang) }
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                            .testTag("voice_lang_${lang.code}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(if (picked) soft.primaryBg else soft.iconWell),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = lang.code.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = fonts.mono,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 11.sp,
-                                        textDirection = TextDirection.Ltr
-                                    ),
-                                    color = if (picked) soft.primaryInk else soft.inkPrimary,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(1.dp)
-                        ) {
-                            Text(
-                                text = lang.nativeLabel,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontFamily = if (lang == AppLanguage.ARABIC) fonts.arabic else fonts.latin,
-                                    fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Medium,
-                                    fontSize = 14.5.sp,
-                                    letterSpacing = 0.sp
-                                ),
-                                color = soft.inkPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = secondaryName,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = uiFont,
-                                    fontSize = 11.5.sp,
-                                    letterSpacing = 0.sp
-                                ),
-                                color = soft.inkMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        SelectionCheckCircle(selected = picked, activeColor = soft.primaryBg)
-                    }
-                    if (idx < AppLanguage.entries.lastIndex) {
-                        SettingsInsetDivider()
-                    }
-                }
-            }
-        }
-
-        // Behavior & Privacy card with icon tiles
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SettingsGroupLabel(
-                text = if (isArabic) "السلوك والخصوصية" else "Behavior & Privacy",
-                uiFont = uiFont
-            )
-            SettingsGroupedCard {
-                SettingsIconToggleRow(
-                    icon = Icons.Outlined.Lock,
-                    title = if (isArabic) "عدم مشاركة محادثاتي الصوتية" else "Don't share voice chats",
-                    subtitle = if (isArabic) "مستبعدة من تدريب الذكاء الاصطناعي" else "Excluded from AI training",
-                    checked = preferences.dontShareVoiceConversations,
-                    onCheckedChange = onDontShareVoiceChanged,
-                    uiFont = uiFont,
-                    tag = "settings_dont_share_voice_sub_switch"
-                )
-                SettingsInsetDivider()
-                SettingsIconToggleRow(
-                    icon = Icons.Outlined.VolumeUp,
-                    title = if (isArabic) "قراءة الردود تلقائياً" else "Auto-read replies",
-                    checked = preferences.autoReadVoiceReplies,
-                    onCheckedChange = onAutoReadChanged,
-                    uiFont = uiFont,
-                    tag = "settings_auto_read_sub_switch"
-                )
-                SettingsInsetDivider()
-                SettingsIconToggleRow(
-                    icon = Icons.Outlined.Send,
-                    title = if (isArabic) "إرسال الإملاء الصوتي تلقائياً" else "Auto-send dictation",
-                    checked = preferences.autoSendDictation,
-                    onCheckedChange = onAutoSendChanged,
-                    uiFont = uiFont,
-                    tag = "settings_auto_send_switch"
-                )
-                SettingsInsetDivider()
-                SettingsIconToggleRow(
-                    icon = Icons.Outlined.VisibilityOff,
-                    title = if (isArabic) "وضع الشبح (محادثة مؤقتة)" else "Ghost mode",
-                    checked = isGhostMode,
-                    onCheckedChange = { onToggleGhostMode() },
-                    uiFont = uiFont,
-                    tag = "settings_ghost_sub_switch"
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
+        SettingsIconToggleRow(
+            icon = Icons.Outlined.Lock,
+            title = if (isArabic) "عدم مشاركة محادثاتي الصوتية" else "Don't share voice chats",
+            subtitle = if (isArabic) "مستبعدة من تدريب الذكاء الاصطناعي" else "Excluded from AI training",
+            checked = preferences.dontShareVoiceConversations,
+            onCheckedChange = onDontShareVoiceChanged,
+            uiFont = uiFont,
+            tag = "settings_dont_share_voice_sub_switch"
+        )
+        HorizontalDivider(color = dividerColor, thickness = 0.7.dp)
+        SettingsIconToggleRow(
+            icon = Icons.Outlined.VolumeUp,
+            title = if (isArabic) "قراءة الردود تلقائياً" else "Auto-read replies",
+            checked = preferences.autoReadVoiceReplies,
+            onCheckedChange = onAutoReadChanged,
+            uiFont = uiFont,
+            tag = "settings_auto_read_sub_switch"
+        )
+        HorizontalDivider(color = dividerColor, thickness = 0.7.dp)
+        SettingsIconToggleRow(
+            icon = Icons.Outlined.Send,
+            title = if (isArabic) "إرسال الإملاء الصوتي تلقائياً" else "Auto-send dictation",
+            checked = preferences.autoSendDictation,
+            onCheckedChange = onAutoSendChanged,
+            uiFont = uiFont,
+            tag = "settings_auto_send_switch"
+        )
+        HorizontalDivider(color = dividerColor, thickness = 0.7.dp)
+        SettingsIconToggleRow(
+            icon = Icons.Outlined.VisibilityOff,
+            title = if (isArabic) "وضع الشبح (محادثة مؤقتة)" else "Ghost mode",
+            checked = isGhostMode,
+            onCheckedChange = { onToggleGhostMode() },
+            uiFont = uiFont,
+            tag = "settings_ghost_sub_switch"
+        )
     }
 }
 
-// ============================================================================
-// 2B) DEVICE TTS VOICES — Full page listing all installed system TTS voices
-// ============================================================================
-@Composable
-internal fun DeviceTtsVoicesSubPage(
-    selectedVoiceName: String,
-    availableSystemVoices: List<SystemVoiceOption>,
-    isArabic: Boolean,
-    uiFont: FontFamily,
-    onSelectVoice: (String) -> Unit
-) {
-    val soft = rememberSoftPremiumTokens()
-    val fonts = DuneTheme.fonts
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 8.dp)
-            .testTag("device_tts_voices_page"),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SettingsGroupLabel(
-                text = if (isArabic) "الاختيار التلقائي" else "Default",
-                subtitle = if (isArabic) "يشتغل الصوت تلقائياً عند اختياره" else "Tap any voice to select and preview automatically",
-                uiFont = uiFont
-            )
-            SettingsGroupedCard {
-                val isAuto = selectedVoiceName.isBlank()
-                Row(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .fillMaxWidth()
-                        .clickable(role = Role.RadioButton) { onSelectVoice("") }
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                        .testTag("tts_voice_auto"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    SoftPremiumIconWell(size = 36.dp, cornerRadius = 11.dp, highlighted = isAuto) {
-                        Icon(
-                            imageVector = Icons.Outlined.RecordVoiceOver,
-                            contentDescription = null,
-                            tint = if (isAuto) soft.primaryInk else soft.inkPrimary,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = if (isArabic) "تلقائي (صوت النظام الأنسب)" else "Auto (best system voice)",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontFamily = uiFont,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.5.sp,
-                                letterSpacing = 0.sp
-                            ),
-                            color = soft.inkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (isArabic) "يطابق لغة المحادثة تلقائياً" else "Matches active speech language",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = uiFont,
-                                fontSize = 11.5.sp,
-                                letterSpacing = 0.sp
-                            ),
-                            color = soft.inkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    SelectionCheckCircle(selected = isAuto, activeColor = soft.primaryBg)
-                }
-            }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SettingsGroupLabel(
-                text = if (isArabic) "أصوات الجهاز المثبتة (${availableSystemVoices.size})" else "Installed voices (${availableSystemVoices.size})",
-                uiFont = uiFont
-            )
-            if (availableSystemVoices.isEmpty()) {
-                SoftPremiumCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 22.dp,
-                    contentPadding = PaddingValues(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = if (isArabic) "لا توجد أصوات إضافية مكتشفة" else "No additional voices detected",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = uiFont,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.sp
-                        ),
-                        color = soft.inkPrimary
-                    )
-                    Text(
-                        text = if (isArabic) {
-                            "يستخدم التطبيق حالياً محرك النطق الافتراضي لجهازك. يمكنك تثبيت أصوات إضافية من إعدادات تحويل النص إلى كلام في أندرويد."
-                        } else {
-                            "Dune is using your device's default speech engine. You can download more voices inside Android's Text-to-Speech settings."
-                        },
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = uiFont,
-                            lineHeight = 19.sp,
-                            letterSpacing = 0.sp
-                        ),
-                        color = soft.inkMuted
-                    )
-                }
-            } else {
-                SettingsGroupedCard {
-                    availableSystemVoices.forEachIndexed { idx, voice ->
-                        val picked = selectedVoiceName == voice.name
-                        Row(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .fillMaxWidth()
-                                .clickable(role = Role.RadioButton) { onSelectVoice(voice.name) }
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                .testTag("tts_voice_item_$idx"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            SoftPremiumIconWell(size = 36.dp, cornerRadius = 11.dp, highlighted = picked) {
-                                Icon(
-                                    imageVector = if (picked) Icons.Outlined.VolumeUp else Icons.Outlined.GraphicEq,
-                                    contentDescription = null,
-                                    tint = if (picked) soft.primaryInk else soft.inkPrimary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = voice.label,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFamily = fonts.latin,
-                                        fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Medium,
-                                        fontSize = 14.sp,
-                                        textDirection = TextDirection.Content
-                                    ),
-                                    color = soft.inkPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                    Text(
-                                        text = "${voice.localeTag} · ${voice.name}",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = fonts.mono,
-                                            fontSize = 11.sp,
-                                            textDirection = TextDirection.Ltr
-                                        ),
-                                        color = soft.inkMuted,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
-                            SelectionCheckCircle(selected = picked, activeColor = soft.primaryBg)
-                        }
-                        if (idx < availableSystemVoices.lastIndex) {
-                            SettingsInsetDivider()
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(22.dp))
-    }
-}
-
-private fun speechLanguageSubtitle(lang: AppLanguage, isArabic: Boolean): String = when (lang) {
-    AppLanguage.ENGLISH -> if (isArabic) "الإنجليزية · en-US" else "English · en-US"
-    AppLanguage.ARABIC -> if (isArabic) "العربية · ar-SA" else "Arabic · ar-SA"
-    AppLanguage.JAPANESE -> if (isArabic) "اليابانية · ja-JP" else "Japanese · ja-JP"
-    AppLanguage.FRENCH -> if (isArabic) "الفرنسية · fr-FR" else "French · fr-FR"
-    AppLanguage.SPANISH -> if (isArabic) "الإسبانية · es-ES" else "Spanish · es-ES"
-    AppLanguage.GERMAN -> if (isArabic) "الألمانية · de-DE" else "German · de-DE"
-    AppLanguage.TURKISH -> if (isArabic) "التركية · tr-TR" else "Turkish · tr-TR"
-    AppLanguage.KOREAN -> if (isArabic) "الكورية · ko-KR" else "Korean · ko-KR"
-    AppLanguage.CHINESE -> if (isArabic) "الصينية · zh-CN" else "Chinese · zh-CN"
+private fun voicePaceLabel(pace: VoicePace, isArabic: Boolean): String = when (pace) {
+    VoicePace.SLOW -> if (isArabic) "بطيء" else "Slow"
+    VoicePace.NORMAL -> if (isArabic) "عادي" else "Normal"
+    VoicePace.FAST -> if (isArabic) "سريع" else "Fast"
 }
 
 private fun voicePresetLabel(preset: VoicePreset, isArabic: Boolean): String = when (preset) {

@@ -729,14 +729,14 @@ private fun planDetailedFeatures(plan: SubscriptionPlan, isArabic: Boolean): Lis
         "وكيل البرمجة المتقدم" to "حتى ${plan.dailyDevBuilds} جلسات بناء وتعديل كود يومياً مع عارض ملفات كامل وتصدير ZIP.",
         "أبحاث وتحليلات مكثّفة" to "${plan.dailyResearch} ورقة بحثية يومياً مع شريط التفكير العميق القابل للطي.",
         "استوديو التجارة الإلكترونية" to "مقارنة العروض، روابط المتاجر المباشرة، وإنشاء قوائم منتجات الدروبشيبينغ وتصدير JSON.",
-        "محادثة صوتية ممتدة" to "${plan.dailyVoiceMinutes} دقيقة يومياً بـ 9 لغات مع دعم أصوات الجهاز TTS.",
+        "محادثة صوتية ممتدة" to "${plan.dailyVoiceMinutes} دقيقة يومياً بـ 9 لغات مع دعم الوضع التلقائي.",
         "إنشاء ومعاينة الصور" to "حتى ${plan.dailyImages} معاينة صورة يومياً مع حفظ عالي الجودة بصيغة PNG.",
         "دمج ونقل المحادثات" to "دمج محادثات متعددة أو تصديرها بسهولة بصيغة Markdown."
     ) else listOf(
         "Advanced Dev Agent" to "Up to ${plan.dailyDevBuilds} builds daily with full-screen code viewer, inline editing, and ZIP export.",
         "Deep research capacity" to "${plan.dailyResearch} daily research and market analyses with collapsible thinking notes.",
         "Commerce & seller studio" to "Multi-store offer comparisons, direct retailer links, and dropshipping JSON exports.",
-        "Extended voice studio" to "${plan.dailyVoiceMinutes} daily voice minutes across 9 languages and installed TTS voices.",
+        "Extended voice studio" to "${plan.dailyVoiceMinutes} daily voice minutes across 9 languages with Auto detection.",
         "High-volume image previews" to "Up to ${plan.dailyImages} daily previews with one-tap PNG saving.",
         "Thread merge & handoff" to "Merge multiple chats together or export clean transcripts in Markdown."
     )

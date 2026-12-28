@@ -1,7 +1,8 @@
 package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -9,16 +10,20 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,7 +40,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
@@ -55,18 +59,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
+import com.example.ui.theme.appStringResource as stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -80,24 +80,88 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.AppLanguage
 import com.example.model.VoiceSessionState
-import com.example.ui.theme.MomentumGreen
 import com.example.ui.theme.DuneTheme
-import java.util.Locale
-import kotlin.math.abs
+import java.util.Random
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.sin
 
+private data class StippleParticle(
+    val baseAngle: Float,
+    val radialOffset: Float,
+    val radiusFraction: Float,
+    val driftSpeed: Float,
+    val driftPhase: Float,
+    val alpha: Float,
+    val isOuterDust: Boolean
+)
+
+/**
+ * Generates a deterministic monochrome stippled ring of particles that clusters
+ * densely along the circumference and scatters softly inward and outward.
+ */
+private fun generateStippleRing(count: Int = 520): List<StippleParticle> {
+    val rng = Random(4207L)
+    return List(count) { idx ->
+        val angle = rng.nextFloat() * (2f * PI.toFloat())
+        val bucket = idx % 10
+        val (radialOffset, alpha, radiusFraction, isOuterDust) = when {
+            // Core dense rim band (60%)
+            bucket < 6 -> {
+                val spread = (rng.nextGaussian().toFloat().coerceIn(-2.2f, 2.2f)) * 0.038f
+                Quad(spread, 0.42f + rng.nextFloat() * 0.46f, 0.0046f + rng.nextFloat() * 0.0048f, false)
+            }
+            // Inner sparse stardust (20%)
+            bucket < 8 -> {
+                val inward = -rng.nextFloat().pow(1.45f) * 0.46f
+                Quad(inward, 0.14f + rng.nextFloat() * 0.34f, 0.0038f + rng.nextFloat() * 0.0044f, false)
+            }
+            // Outer fine halo scatter (20%)
+            else -> {
+                val outward = 0.03f + rng.nextFloat().pow(1.9f) * 0.17f
+                Quad(outward, 0.16f + rng.nextFloat() * 0.36f, 0.0038f + rng.nextFloat() * 0.0042f, true)
+            }
+        }
+        StippleParticle(
+            baseAngle = angle,
+            radialOffset = radialOffset,
+            radiusFraction = radiusFraction,
+            driftSpeed = 0.35f + rng.nextFloat() * 0.9f,
+            driftPhase = rng.nextFloat() * (2f * PI.toFloat()),
+            alpha = alpha,
+            isOuterDust = isOuterDust
+        )
+    }
+}
+
+private data class Quad(
+    val radialOffset: Float,
+    val alpha: Float,
+    val radiusFraction: Float,
+    val isOuterDust: Boolean
+)
+
+/**
+ * Minimal full-screen voice conversation UX:
+ * - Pure calm surface (`colors.background`).
+ * - Top-end settings gear button.
+ * - Center stippled monochrome particle ring that breathes and reacts live to voice state & amplitude.
+ * - Bottom-start circular close (`×`) button and bottom-end circular microphone button.
+ */
 @Composable
 fun VoiceModeOverlay(
     voiceState: VoiceSessionState,
     hasMicPermission: Boolean,
     isRecognitionAvailable: Boolean,
     voiceLanguage: AppLanguage = AppLanguage.ENGLISH,
-    isPrivateVoice: Boolean = true,
+    @Suppress("UNUSED_PARAMETER") isPrivateVoice: Boolean = true,
     onRequestPermission: () -> Unit,
     onToggleListening: () -> Unit,
     onSendPartial: (String) -> Unit,
     onSubmitTypedFallback: (String) -> Unit = onSendPartial,
     onStopSpeaking: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -110,234 +174,153 @@ fun VoiceModeOverlay(
     val isProcessing = voiceState is VoiceSessionState.Processing
     val isSpeaking = voiceState is VoiceSessionState.Speaking
     val rawAmplitude = (voiceState as? VoiceSessionState.Listening)?.amplitude ?: 0f
+
     val smoothAmplitude by animateFloatAsState(
         targetValue = when {
-            isListening -> rawAmplitude.coerceAtLeast(0.18f)
-            isSpeaking -> 0.48f
-            isProcessing -> 0.30f
-            else -> 0.05f
+            isListening -> rawAmplitude.coerceIn(0.16f, 1f)
+            isSpeaking -> 0.56f
+            isProcessing -> 0.32f
+            else -> 0.04f
         },
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 260f),
-        label = "voice_amp"
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 220f),
+        label = "voice_particle_amp"
     )
 
-    val phaseTransition = rememberInfiniteTransition(label = "voice_wave")
-    val wavePhase by phaseTransition.animateFloat(
+    val phaseTransition = rememberInfiniteTransition(label = "voice_particles")
+    val slowRotation by phaseTransition.animateFloat(
         initialValue = 0f,
-        targetValue = (Math.PI * 2).toFloat(),
+        targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 36_000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "wave_phase"
+        label = "particle_rotation"
     )
+    val pulsePhase by phaseTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3_400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "particle_pulse"
+    )
+
+    val particles = remember { generateStippleRing(520) }
+
+    val partialText = when (voiceState) {
+        is VoiceSessionState.Listening -> voiceState.partialText
+        is VoiceSessionState.Processing -> voiceState.partialText
+        else -> ""
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.background.copy(alpha = 0.99f))
-            .drawBehind {
-                val baseRadius = size.minDimension * (0.36f + smoothAmplitude * 0.24f)
-                val color = when {
-                    isListening -> colors.accentWarm.copy(alpha = 0.14f + smoothAmplitude * 0.16f)
-                    isSpeaking -> colors.accentSand.copy(alpha = 0.18f)
-                    isProcessing -> MomentumGreen.copy(alpha = 0.13f)
-                    else -> colors.accentSand.copy(alpha = 0.07f)
-                }
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(color, Color.Transparent),
-                        center = Offset(size.width / 2f, size.height * 0.44f),
-                        radius = baseRadius
-                    ),
-                    center = Offset(size.width / 2f, size.height * 0.44f),
-                    radius = baseRadius
-                )
-            }
+            .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
-            .padding(horizontal = 24.dp, vertical = 16.dp)
+            .padding(horizontal = 24.dp, vertical = 14.dp)
+            .testTag("voice_mode_overlay")
     ) {
-        Column(
+        // Top-end minimal settings gear button
+        val settingsCd = stringResource(R.string.nav_settings)
+        IconButton(
+            onClick = onOpenSettings,
             modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.TopCenter),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .align(Alignment.TopEnd)
+                .size(48.dp)
+                .minimumInteractiveComponentSize()
+                .clip(CircleShape)
+                .semantics { contentDescription = settingsCd }
+                .testTag("voice_settings_button")
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.voice_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = colors.headingInk
-                )
-                val closeCd = stringResource(R.string.close)
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .minimumInteractiveComponentSize()
-                        .clip(CircleShape)
-                        .background(colors.inputBg)
-                        .semantics { contentDescription = closeCd }
-                        .testTag("voice_close_button")
-                ) {
-                    ThinCloseIcon(
-                        tint = colors.primaryInk,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
-
-            // Language & Private voice status pills
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(colors.surfaceHigh)
-                        .border(1.dp, colors.inputBorder.copy(alpha = 0.55f), CircleShape)
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = "${voiceLanguage.code.uppercase(Locale.US)} · ${voiceLanguage.speechTag}",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = DuneTheme.fonts.mono,
-                            fontSize = 11.sp
-                        ),
-                        color = colors.bodyInk
-                    )
-                }
-                if (isPrivateVoice) {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(MomentumGreen.copy(alpha = if (colors.isDark) 0.14f else 0.12f))
-                            .border(1.dp, MomentumGreen.copy(alpha = 0.35f), CircleShape)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Lock,
-                            contentDescription = null,
-                            tint = if (colors.isDark) MomentumGreen else Color(0xFF15803D),
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = if (isUiArabic) "خاص · غير مشارك" else "Private · Not shared",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = if (colors.isDark) MomentumGreen else Color(0xFF15803D)
-                        )
-                    }
-                }
-            }
+            Image(
+                painter = painterResource(id = R.drawable.ic_settings_gear),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.primaryInk.copy(alpha = 0.78f)),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(22.dp)
+            )
         }
 
+        // Center stippled particle ring + minimal contextual caption only when active/needed
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .widthIn(max = 460.dp)
-                .padding(bottom = 52.dp),
+                .fillMaxWidth()
+                .padding(bottom = 36.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(22.dp)
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(160.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                colors.accentSand.copy(alpha = 0.14f),
-                                colors.surface.copy(alpha = 0.85f)
-                            )
-                        )
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = when {
-                            isListening -> colors.accentWarm.copy(alpha = 0.65f)
-                            isProcessing -> MomentumGreen.copy(alpha = 0.55f)
-                            else -> colors.inputBorder
-                        },
-                        shape = CircleShape
+                    .widthIn(max = 310.dp)
+                    .fillMaxWidth(0.76f)
+                    .aspectRatio(1f)
+                    .clickable(
+                        enabled = hasMicPermission && isRecognitionAvailable,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {
+                            if (isSpeaking || isProcessing) onStopSpeaking() else onToggleListening()
+                        }
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_camel_logo),
-                    contentDescription = stringResource(R.string.cd_brand_logo),
-                    colorFilter = ColorFilter.tint(
-                        when {
-                            isListening -> colors.accentWarm
-                            isSpeaking -> colors.accentSand
-                            isProcessing -> MomentumGreen
-                            else -> colors.heroLogo
-                        }
-                    ),
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(width = 116.dp, height = 86.dp)
-                )
+                val dotColor = colors.primaryInk
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val baseR = size.minDimension * 0.365f
+                    val idleBreath = sin(pulsePhase) * 0.012f
+                    val speedBoost = when {
+                        isProcessing -> 3.0f
+                        isSpeaking -> 2.1f
+                        isListening -> 1.5f
+                        else -> 1.0f
+                    }
+                    val radialWaveStrength = when {
+                        isListening -> smoothAmplitude * 0.095f
+                        isSpeaking -> 0.045f + (sin(pulsePhase * 2.2f) * 0.5f + 0.5f) * 0.048f
+                        isProcessing -> 0.028f + (sin(pulsePhase * 3f) * 0.5f + 0.5f) * 0.022f
+                        else -> 0.012f
+                    }
 
-                // The sound animation is drawn through the Dune emblem itself,
-                // rather than as a separate generic equalizer below the logo.
-                Canvas(
-                    modifier = Modifier.size(width = 116.dp, height = 86.dp)
-                ) {
-                    val activeColor = when {
-                        isListening -> colors.accentWarm
-                        isSpeaking -> colors.accentSand
-                        isProcessing -> MomentumGreen
-                        else -> colors.muted
-                    }
-                    val live = isListening || isSpeaking || isProcessing
-                    val speakingPulse = 0.30f + ((sin(wavePhase * 0.72f) + 1f) * 0.5f) * 0.24f
-                    val strength = when {
-                        isListening -> smoothAmplitude
-                        isSpeaking -> speakingPulse
-                        isProcessing -> 0.24f + ((sin(wavePhase) + 1f) * 0.5f) * 0.10f
-                        else -> 0.035f
-                    }
-                    val stroke = 1.25.dp.toPx()
-                    for (lineIndex in 0 until 5) {
-                        val baseline = size.height * (0.34f + lineIndex * 0.085f)
-                        val lineAmplitude = size.height * (0.012f + strength * 0.045f) *
-                            (1f - abs(lineIndex - 2) * 0.13f)
-                        val path = Path()
-                        val steps = 48
-                        for (step in 0..steps) {
-                            val x = size.width * step / steps
-                            val normalizedX = step.toFloat() / steps
-                            val envelope = sin(Math.PI * normalizedX).toFloat().coerceAtLeast(0.12f)
-                            val y = baseline + sin(
-                                normalizedX * (Math.PI * 2.15f) + wavePhase + lineIndex * 0.62f
-                            ).toFloat() * lineAmplitude * envelope
-                            if (step == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                        }
-                        drawPath(
-                            path = path,
-                            color = activeColor.copy(alpha = if (live) 0.52f else 0.20f),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                width = stroke,
-                                cap = StrokeCap.Round
-                            )
+                    for (p in particles) {
+                        val angle = p.baseAngle + slowRotation * (if (p.isOuterDust) -0.55f else 1f) * speedBoost
+                        val ripple = sin(angle * 5f + pulsePhase * 2f + p.driftPhase) * radialWaveStrength
+                        val drift = sin(pulsePhase * p.driftSpeed + p.driftPhase) *
+                            (if (isListening || isSpeaking) 0.022f else 0.008f)
+                        val r = baseR * (1f + p.radialOffset + idleBreath + ripple + drift)
+                        val px = cx + cos(angle) * r
+                        val py = cy + sin(angle) * r
+                        val dotRadius = size.minDimension * p.radiusFraction *
+                            (1f + if (isListening || isSpeaking) smoothAmplitude * 0.25f else 0f)
+                        val effectiveAlpha = (p.alpha * when {
+                            isListening -> 0.85f + smoothAmplitude * 0.25f
+                            isSpeaking -> 0.92f
+                            isProcessing -> 0.72f + (sin(pulsePhase * 2f + p.driftPhase) * 0.5f + 0.5f) * 0.25f
+                            else -> 0.78f
+                        }).coerceIn(0.08f, 0.96f)
+
+                        drawCircle(
+                            color = dotColor.copy(alpha = effectiveAlpha),
+                            radius = dotRadius,
+                            center = Offset(px, py)
                         )
                     }
                 }
             }
 
+            // Minimal whisper-quiet state / transcript / error line only when active or action needed
             when {
                 !isRecognitionAvailable -> {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     ) {
                         Text(
                             text = stringResource(R.string.voice_unavailable),
@@ -347,12 +330,12 @@ fun VoiceModeOverlay(
                         )
                         Text(
                             text = if (isUiArabic) {
-                                "يمكنك الكتابة بالأسفل وسيقرأ لك Dune الرد صوتياً."
+                                "اكتب رسالتك بالأسفل وسيقرأ الرد صوتياً."
                             } else {
-                                "Type below to still test spoken replies via device text-to-speech."
+                                "Type below for spoken replies."
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = colors.accentSand,
+                            color = colors.muted.copy(alpha = 0.78f),
                             textAlign = TextAlign.Center
                         )
                     }
@@ -360,7 +343,8 @@ fun VoiceModeOverlay(
                 !hasMicPermission -> {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     ) {
                         Text(
                             text = stringResource(R.string.voice_permission_needed),
@@ -383,87 +367,15 @@ fun VoiceModeOverlay(
                         }
                     }
                 }
-                voiceState is VoiceSessionState.Listening -> {
-                    val text = voiceState.partialText.ifBlank {
-                        stringResource(R.string.voice_listening_prompt)
-                    }
-                    Text(
-                        text = text,
-                        style = if (voiceState.partialText.isNotBlank()) {
-                            MaterialTheme.typography.headlineSmall.copy(textDirection = TextDirection.Content)
-                        } else {
-                            MaterialTheme.typography.bodyMedium
-                        },
-                        color = if (voiceState.partialText.isNotBlank()) colors.headingInk else colors.muted,
-                        textAlign = TextAlign.Center,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                voiceState is VoiceSessionState.Processing -> {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(15.dp),
-                                strokeWidth = 2.dp,
-                                color = MomentumGreen
-                            )
-                            Text(
-                                text = if (isUiArabic) "جارٍ إنهاء التحويل الصوتي…" else "Finalizing transcript…",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MomentumGreen
-                            )
-                        }
-                        if (voiceState.partialText.isNotBlank()) {
-                            Text(
-                                text = voiceState.partialText,
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    textDirection = TextDirection.Content
-                                ),
-                                color = colors.headingInk,
-                                textAlign = TextAlign.Center,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-                voiceState is VoiceSessionState.Speaking -> {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.voice_speaking_prompt),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.accentSand
-                        )
-                        Text(
-                            text = voiceState.text,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                textDirection = TextDirection.Content
-                            ),
-                            color = colors.bodyInk,
-                            textAlign = TextAlign.Center,
-                            maxLines = 6,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
                 voiceState is VoiceSessionState.Error -> {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     ) {
                         Text(
                             text = voiceState.message,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = colors.danger,
                             textAlign = TextAlign.Center
                         )
@@ -478,35 +390,75 @@ fun VoiceModeOverlay(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = null,
                                 tint = colors.headingInk,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (isUiArabic) "إعادة المحاولة" else "Retry listening",
+                                text = if (isUiArabic) "إعادة المحاولة" else "Retry",
                                 color = colors.headingInk,
                                 fontWeight = FontWeight.Medium
                             )
                         }
                     }
                 }
-                else -> {
+                voiceState is VoiceSessionState.Listening && voiceState.partialText.isNotBlank() -> {
                     Text(
-                        text = stringResource(R.string.voice_idle_prompt),
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = voiceState.partialText,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            textDirection = TextDirection.Content,
+                            fontSize = 18.sp,
+                            lineHeight = 26.sp
+                        ),
+                        color = colors.headingInk.copy(alpha = 0.88f),
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(max = 360.dp)
+                            .padding(horizontal = 12.dp)
+                    )
+                }
+                voiceState is VoiceSessionState.Processing && voiceState.partialText.isNotBlank() -> {
+                    Text(
+                        text = voiceState.partialText,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            textDirection = TextDirection.Content
+                        ),
                         color = colors.muted,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(max = 360.dp)
+                            .padding(horizontal = 12.dp)
+                    )
+                }
+                voiceState is VoiceSessionState.Speaking -> {
+                    Text(
+                        text = voiceState.text,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            textDirection = TextDirection.Content
+                        ),
+                        color = colors.muted.copy(alpha = 0.86f),
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(max = 360.dp)
+                            .padding(horizontal = 12.dp)
                     )
                 }
             }
         }
 
+        // Bottom controls: optional fallback input + two soft circular corner buttons (× and mic)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(bottom = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             if (!isRecognitionAvailable && !isSpeaking) {
                 Row(
@@ -533,7 +485,7 @@ fun VoiceModeOverlay(
                                 color = colors.headingInk,
                                 textDirection = TextDirection.Content
                             ),
-                            cursorBrush = SolidColor(colors.accentSand),
+                            cursorBrush = SolidColor(colors.primaryInk),
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(
@@ -578,94 +530,116 @@ fun VoiceModeOverlay(
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isSpeaking) {
-                    Button(
-                        onClick = onStopSpeaking,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.surfaceHigh,
-                            contentColor = colors.bodyInk
-                        ),
-                        modifier = Modifier
-                            .height(52.dp)
-                            .testTag("voice_stop_speaking_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.size(8.dp))
-                        Text(stringResource(R.string.tap_to_stop))
-                    }
-                } else if (isRecognitionAvailable && hasMicPermission) {
-                    val mainCd = stringResource(
-                        if (isListening) R.string.cd_mic_stop else R.string.cd_mic_dictation
+                // Bottom-start: soft circular close (×) button
+                val closeCd = stringResource(R.string.close)
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .background(colors.inputBg)
+                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .semantics { contentDescription = closeCd }
+                        .testTag("voice_close_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    ThinCloseIcon(
+                        tint = colors.primaryInk,
+                        modifier = Modifier.size(20.dp)
                     )
+                }
+
+                // Optional centered send action while speaking/capturing live transcript
+                AnimatedVisibility(
+                    visible = partialText.isNotBlank() && !isSpeaking && isRecognitionAvailable && hasMicPermission,
+                    enter = fadeIn(tween(160)),
+                    exit = fadeOut(tween(140))
+                ) {
+                    val sendCd = stringResource(R.string.cd_send_message)
                     Box(
                         modifier = Modifier
-                            .size(72.dp)
+                            .size(48.dp)
+                            .minimumInteractiveComponentSize()
                             .clip(CircleShape)
-                            .background(
-                                when {
-                                    isListening -> colors.accentWarm
-                                    isProcessing -> colors.surfaceHigh
-                                    else -> colors.sendEnabledBg
-                                }
-                            )
-                            .clickable(enabled = !isProcessing, role = Role.Button, onClick = onToggleListening)
-                            .semantics { contentDescription = mainCd }
-                            .testTag("voice_orb_button"),
+                            .background(colors.sendEnabledBg)
+                            .clickable(role = Role.Button) { onSendPartial(partialText) }
+                            .semantics { contentDescription = sendCd }
+                            .testTag("voice_send_partial_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        when {
-                            isListening -> {
-                                Icon(
-                                    imageVector = Icons.Rounded.Stop,
-                                    contentDescription = null,
-                                    tint = Color(0xFFFFFFFF),
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
-                            isProcessing -> {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(26.dp),
-                                    strokeWidth = 2.5.dp,
-                                    color = MomentumGreen
-                                )
-                            }
-                            else -> {
-                                VoiceWaveIcon(
-                                    tint = colors.sendEnabledInk,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
-                        }
+                        ThinSendArrowIcon(
+                            tint = colors.sendEnabledInk,
+                            modifier = Modifier.size(19.dp)
+                        )
                     }
+                }
 
-                    val partial = when (voiceState) {
-                        is VoiceSessionState.Listening -> voiceState.partialText
-                        is VoiceSessionState.Processing -> voiceState.partialText
-                        else -> ""
+                // Bottom-end: soft circular mic / stop button
+                val actionCd = stringResource(
+                    when {
+                        isSpeaking -> R.string.tap_to_stop
+                        isListening -> R.string.cd_mic_stop
+                        else -> R.string.cd_mic_dictation
                     }
-                    if (partial.isNotBlank()) {
-                        val sendCd = stringResource(R.string.cd_send_message)
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(colors.accentSand)
-                                .border(1.dp, colors.inputBorder, CircleShape)
-                                .clickable(role = Role.Button) { onSendPartial(partial) }
-                                .semantics { contentDescription = sendCd }
-                                .testTag("voice_send_partial_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            ThinSendArrowIcon(
-                                tint = colors.accentSandOn,
+                )
+                val micBg = when {
+                    isListening -> colors.primaryInk
+                    isSpeaking -> colors.primaryInk
+                    else -> colors.inputBg
+                }
+                val micInk = when {
+                    isListening || isSpeaking -> colors.background
+                    else -> colors.primaryInk
+                }
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .background(micBg)
+                        .then(
+                            if (isListening) {
+                                Modifier.border(2.dp, colors.primaryInk.copy(alpha = 0.2f), CircleShape)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clickable(
+                            enabled = isSpeaking || isProcessing || (hasMicPermission && isRecognitionAvailable),
+                            role = Role.Button,
+                            onClick = {
+                                if (isSpeaking || isProcessing) onStopSpeaking() else onToggleListening()
+                            }
+                        )
+                        .semantics { contentDescription = actionCd }
+                        .testTag(if (isSpeaking || isProcessing) "voice_stop_speaking_button" else "voice_orb_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        isProcessing -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.primaryInk
+                            )
+                        }
+                        isSpeaking -> {
+                            Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = null,
+                                tint = micInk,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        else -> {
+                            OutlineMicIcon(
+                                tint = micInk.copy(alpha = if (!hasMicPermission || !isRecognitionAvailable) 0.42f else 1f),
                                 modifier = Modifier.size(22.dp)
                             )
                         }

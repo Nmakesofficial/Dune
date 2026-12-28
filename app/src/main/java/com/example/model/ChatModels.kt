@@ -63,6 +63,14 @@ enum class VoicePreset(
     DEEP(0.84f, 0.95f)
 }
 
+enum class VoicePace(
+    val rateMultiplier: Float
+) {
+    SLOW(0.84f),
+    NORMAL(1.0f),
+    FAST(1.18f)
+}
+
 enum class SubscriptionPlan(
     val monthlyUsd: Int,
     val dailyMessages: Int,
@@ -514,6 +522,8 @@ data class ChatMessage(
     val shoppingResults: ShoppingResultsData? = null,
     val sellerListing: SellerListingData? = null,
     val knowledgePanel: KnowledgePanelData? = null,
+    val gmailInboxWidget: GmailInboxWidgetData? = null,
+    val webSources: List<com.example.browser.models.WebSource> = emptyList(),
     val isFailed: Boolean = false
 ) {
     val allImageUris: List<String>
@@ -543,8 +553,12 @@ data class DunePreferences(
     val autoSendDictation: Boolean = false,
     val dontShareVoiceConversations: Boolean = true,
     val voicePreset: VoicePreset = VoicePreset.WARM,
+    val voicePace: VoicePace = VoicePace.NORMAL,
     val selectedSystemVoiceName: String = "",
+    val voiceLanguageAuto: Boolean = true,
     val voiceLanguage: AppLanguage = AppLanguage.ENGLISH,
+    val dictationLanguageAuto: Boolean = true,
+    val dictationLanguage: AppLanguage = AppLanguage.ENGLISH,
     val themeMode: AppThemeMode = AppThemeMode.PURE_WHITE,
     val language: AppLanguage = AppLanguage.ENGLISH,
     val englishFont: EnglishFontStyle = EnglishFontStyle.DEFAULT,
@@ -560,7 +574,10 @@ data class DunePreferences(
     val connectedStorePlatform: String = "Shopify",
     val connectedStoreUrl: String = "",
     val analyticsConsent: Boolean = false
-)
+) {
+    fun resolvedVoiceLanguage(): AppLanguage = if (voiceLanguageAuto) language else voiceLanguage
+    fun resolvedDictationLanguage(): AppLanguage = if (dictationLanguageAuto) language else dictationLanguage
+}
 
 sealed interface VoiceSessionState {
     data object Idle : VoiceSessionState
@@ -630,7 +647,9 @@ data class ChatUiState(
     val pendingConsentId: String? = null,
     val pendingConsentIntentSender: android.content.IntentSender? = null,
     val aiTaskState: AiTaskUiState = AiTaskUiState(),
-    val connectorsState: ExternalConnectorsUiState = ExternalConnectorsUiState()
+    val connectorsState: ExternalConnectorsUiState = ExternalConnectorsUiState(),
+    val browserActivity: com.example.browser.models.BrowserActivityState? = null,
+    val liveProgress: LiveThinkingProgress? = null
 ) {
     val activeSession: ChatSession?
         get() = if (isGhostMode) null else sessions.firstOrNull { it.id == activeSessionId }
@@ -673,3 +692,27 @@ data class ChatUiState(
     val canSend: Boolean
         get() = (inputText.isNotBlank() || hasPendingAttachments) && !isGenerating
 }
+
+@Immutable
+enum class LiveFileAction {
+    READ,
+    UNZIP,
+    CREATE,
+    MODIFY,
+    ZIP
+}
+
+@Immutable
+data class LiveFileActivity(
+    val path: String,
+    val action: LiveFileAction
+)
+
+@Immutable
+data class LiveThinkingProgress(
+    val headline: String,
+    val steps: List<String> = emptyList(),
+    val activeFile: LiveFileActivity? = null,
+    val recentFiles: List<LiveFileActivity> = emptyList(),
+    val isAgentMode: Boolean = false
+)

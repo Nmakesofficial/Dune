@@ -1,20 +1,34 @@
 package com.example.data
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
 import com.example.security.AppLog
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Task
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+
+/** HTTP error from Google Drive or Google Colab MCP APIs, carrying the status code for 401 refresh. */
+class GoogleWorkspaceHttpException(val status: Int, message: String) : IOException(message)
+
+enum class WorkspaceAuthScope {
+    DRIVE_AND_COLAB,
+    DRIVE_ONLY,
+    COLAB_ONLY,
+    TASKS
+}
 
 sealed interface WorkspaceAuthOutcome {
     data class Authorized(val accessToken: String) : WorkspaceAuthOutcome
@@ -29,9 +43,12 @@ enum class GoogleWorkspaceAuthStatus {
 }
 
 /**
- * Manages OAuth 2.0 access tokens for Google Drive and Google Colab MCP using Play Services
- * [Identity.getAuthorizationClient]. Tokens are kept strictly in process memory with a
- * conservative expiration window and are never persisted to disk or logged.
+ * Manages OAuth 2.0 access tokens for Google Drive, Google Colab MCP, and Gmail/Workspace tasks
+ * using Play Services [Identity.getAuthorizationClient]. Tokens are kept strictly in process
+ * memory with a conservative expiration window and are never persisted to disk or logged.
+ *
+ * Drive and Colab can be authorized independently so an unconfigured Colab API / scope never
+ * blocks Google Drive syncing.
  */
 object GoogleWorkspaceAuthManager {
     private const val TAG = "GoogleWorkspaceAuth"
@@ -40,42 +57,34 @@ object GoogleWorkspaceAuthManager {
     const val SCOPE_COLAB = "https://www.googleapis.com/auth/colaboratory"
     const val SCOPE_GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly"
     const val SCOPE_GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
-<<<<<<< HEAD
-    const val SCOPE_DOCS = "https://www.googleapis.com/auth/documents"
-    const val SCOPE_SHEETS = "https://www.googleapis.com/auth/spreadsheets"
-=======
->>>>>>> 953ed56 (Update project with latest changes)
 
     private const val TOKEN_CACHE_TTL_MS = 50L * 60L * 1000L
 
-    private val REQUESTED_SCOPES = listOf(
+    private val DRIVE_AND_COLAB_SCOPES = listOf(
         Scope(SCOPE_DRIVE_FILE),
         Scope(SCOPE_COLAB)
     )
+    private val DRIVE_SCOPES = listOf(Scope(SCOPE_DRIVE_FILE))
+    private val COLAB_SCOPES = listOf(Scope(SCOPE_COLAB))
 
-<<<<<<< HEAD
-    private val TASK_SCOPES = listOf(
-        Scope(SCOPE_DRIVE_FILE),
-        Scope(SCOPE_GMAIL_READONLY),
-        Scope(SCOPE_GMAIL_COMPOSE),
-        Scope(SCOPE_DOCS),
-        Scope(SCOPE_SHEETS)
-=======
     // Docs and Sheets use the narrow drive.file scope (files this app creates or the user opens with it),
     // never the all-documents / all-spreadsheets scopes.
     private val TASK_SCOPES = listOf(
         Scope(SCOPE_DRIVE_FILE),
         Scope(SCOPE_GMAIL_READONLY),
         Scope(SCOPE_GMAIL_COMPOSE)
->>>>>>> 953ed56 (Update project with latest changes)
     )
 
     private data class CachedToken(
         val token: String,
         val expiresAtMs: Long
-    )
+    ) {
+        fun isValid(nowMs: Long): Boolean = nowMs < expiresAtMs && token.isNotBlank()
+    }
 
     private val tokenCache = AtomicReference<CachedToken?>(null)
+    private val driveTokenCache = AtomicReference<CachedToken?>(null)
+    private val colabTokenCache = AtomicReference<CachedToken?>(null)
     private val taskTokenCache = AtomicReference<CachedToken?>(null)
 
     private val _status = MutableStateFlow(GoogleWorkspaceAuthStatus.DISCONNECTED)
@@ -85,19 +94,26 @@ object GoogleWorkspaceAuthManager {
     val taskStatus: StateFlow<GoogleWorkspaceAuthStatus> = _taskStatus.asStateFlow()
 
     fun getValidCachedToken(nowMs: Long = System.currentTimeMillis()): String? {
-        val current = tokenCache.get() ?: return null
-        return if (nowMs < current.expiresAtMs && current.token.isNotBlank()) {
-            current.token
-        } else {
-            tokenCache.compareAndSet(current, null)
-            _status.value = GoogleWorkspaceAuthStatus.DISCONNECTED
-            null
-        }
+        tokenCache.get()?.takeIf { it.isValid(nowMs) }?.let { return it.token }
+        return null
+    }
+
+    fun getValidCachedDriveToken(nowMs: Long = System.currentTimeMillis()): String? {
+        driveTokenCache.get()?.takeIf { it.isValid(nowMs) }?.let { return it.token }
+        tokenCache.get()?.takeIf { it.isValid(nowMs) }?.let { return it.token }
+        taskTokenCache.get()?.takeIf { it.isValid(nowMs) }?.let { return it.token }
+        return null
+    }
+
+    fun getValidCachedColabToken(nowMs: Long = System.currentTimeMillis()): String? {
+        colabTokenCache.get()?.takeIf { it.isValid(nowMs) }?.let { return it.token }
+        tokenCache.get()?.takeIf { it.isValid(nowMs) }?.let { return it.token }
+        return null
     }
 
     fun getValidCachedTaskToken(nowMs: Long = System.currentTimeMillis()): String? {
         val current = taskTokenCache.get() ?: return null
-        return if (nowMs < current.expiresAtMs && current.token.isNotBlank()) {
+        return if (current.isValid(nowMs)) {
             current.token
         } else {
             taskTokenCache.compareAndSet(current, null)
@@ -106,8 +122,33 @@ object GoogleWorkspaceAuthManager {
         }
     }
 
+    fun invalidateScope(scope: WorkspaceAuthScope) {
+        when (scope) {
+            WorkspaceAuthScope.DRIVE_AND_COLAB -> {
+                tokenCache.set(null)
+                driveTokenCache.set(null)
+                colabTokenCache.set(null)
+            }
+            WorkspaceAuthScope.DRIVE_ONLY -> {
+                driveTokenCache.set(null)
+                tokenCache.set(null)
+            }
+            WorkspaceAuthScope.COLAB_ONLY -> {
+                colabTokenCache.set(null)
+                tokenCache.set(null)
+            }
+            WorkspaceAuthScope.TASKS -> {
+                taskTokenCache.set(null)
+                _taskStatus.value = GoogleWorkspaceAuthStatus.DISCONNECTED
+            }
+        }
+        refreshCombinedStatus()
+    }
+
     fun clearCachedToken() {
         tokenCache.set(null)
+        driveTokenCache.set(null)
+        colabTokenCache.set(null)
         taskTokenCache.set(null)
         _status.value = GoogleWorkspaceAuthStatus.DISCONNECTED
         _taskStatus.value = GoogleWorkspaceAuthStatus.DISCONNECTED
@@ -116,41 +157,47 @@ object GoogleWorkspaceAuthManager {
     suspend fun requestAuthorization(
         context: Context,
         forceRefresh: Boolean = false
-    ): WorkspaceAuthOutcome = requestScopesInternal(
+    ): WorkspaceAuthOutcome = requestForScope(
         context = context,
-        scopes = REQUESTED_SCOPES,
-        cache = tokenCache,
-        statusFlow = _status,
+        scope = WorkspaceAuthScope.DRIVE_AND_COLAB,
         forceRefresh = forceRefresh
     )
 
     suspend fun requestTaskAuthorization(
         context: Context,
         forceRefresh: Boolean = false
-    ): WorkspaceAuthOutcome = requestScopesInternal(
+    ): WorkspaceAuthOutcome = requestForScope(
         context = context,
-        scopes = TASK_SCOPES,
-        cache = taskTokenCache,
-        statusFlow = _taskStatus,
+        scope = WorkspaceAuthScope.TASKS,
         forceRefresh = forceRefresh
     )
 
-    private suspend fun requestScopesInternal(
+    suspend fun requestForScope(
         context: Context,
-        scopes: List<Scope>,
-        cache: AtomicReference<CachedToken?>,
-        statusFlow: MutableStateFlow<GoogleWorkspaceAuthStatus>,
-        forceRefresh: Boolean
+        scope: WorkspaceAuthScope,
+        forceRefresh: Boolean = false
     ): WorkspaceAuthOutcome {
+        val now = System.currentTimeMillis()
         if (!forceRefresh) {
-            cache.get()?.takeIf { System.currentTimeMillis() < it.expiresAtMs && it.token.isNotBlank() }?.let { cached ->
-                statusFlow.value = GoogleWorkspaceAuthStatus.CONNECTED
-                return WorkspaceAuthOutcome.Authorized(cached.token)
+            val cached = when (scope) {
+                WorkspaceAuthScope.DRIVE_AND_COLAB -> getValidCachedToken(now)
+                WorkspaceAuthScope.DRIVE_ONLY -> getValidCachedDriveToken(now)
+                WorkspaceAuthScope.COLAB_ONLY -> getValidCachedColabToken(now)
+                WorkspaceAuthScope.TASKS -> getValidCachedTaskToken(now)
+            }
+            if (!cached.isNullOrBlank()) {
+                if (scope == WorkspaceAuthScope.TASKS) {
+                    _taskStatus.value = GoogleWorkspaceAuthStatus.CONNECTED
+                } else {
+                    _status.value = GoogleWorkspaceAuthStatus.CONNECTED
+                }
+                return WorkspaceAuthOutcome.Authorized(cached)
             }
         } else {
-            cache.set(null)
+            invalidateScope(scope)
         }
 
+        val scopes = scopesFor(scope)
         val appContext = context.applicationContext ?: context
         val request = AuthorizationRequest.builder()
             .setRequestedScopes(scopes)
@@ -163,17 +210,19 @@ object GoogleWorkspaceAuthManager {
 
             val pendingIntent = result.pendingIntent
             if (result.hasResolution() && pendingIntent != null) {
-                statusFlow.value = GoogleWorkspaceAuthStatus.NEEDS_CONSENT
+                if (scope == WorkspaceAuthScope.TASKS) {
+                    _taskStatus.value = GoogleWorkspaceAuthStatus.NEEDS_CONSENT
+                } else {
+                    _status.value = GoogleWorkspaceAuthStatus.NEEDS_CONSENT
+                }
                 WorkspaceAuthOutcome.NeedsConsent(pendingIntent.intentSender)
             } else {
                 val token = result.accessToken?.trim().orEmpty()
                 if (token.isNotEmpty()) {
-                    val expiry = System.currentTimeMillis() + TOKEN_CACHE_TTL_MS
-                    cache.set(CachedToken(token = token, expiresAtMs = expiry))
-                    statusFlow.value = GoogleWorkspaceAuthStatus.CONNECTED
+                    storeTokenForScope(scope, token, result.grantedScopes)
                     WorkspaceAuthOutcome.Authorized(token)
                 } else {
-                    statusFlow.value = GoogleWorkspaceAuthStatus.DISCONNECTED
+                    refreshStatusAfterFailure(scope)
                     WorkspaceAuthOutcome.Unavailable(
                         "Google authorization finished without an access token."
                     )
@@ -182,23 +231,21 @@ object GoogleWorkspaceAuthManager {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            AppLog.w(TAG, "Google Workspace authorization unavailable: ${e.javaClass.simpleName}")
-            statusFlow.value = GoogleWorkspaceAuthStatus.DISCONNECTED
-            WorkspaceAuthOutcome.Unavailable(
-                e.localizedMessage ?: "Google Workspace authorization is unavailable on this device."
-            )
+            AppLog.w(TAG, "Google Workspace authorization unavailable (${scope.name}): ${e.javaClass.simpleName}")
+            refreshStatusAfterFailure(scope)
+            WorkspaceAuthOutcome.Unavailable(formatAuthError(e, scope))
         }
     }
 
     fun handleAuthorizationActivityResult(
         context: Context,
         data: Intent?,
-        forTasks: Boolean = false
+        forTasks: Boolean = false,
+        scope: WorkspaceAuthScope = if (forTasks) WorkspaceAuthScope.TASKS else WorkspaceAuthScope.DRIVE_AND_COLAB,
+        resultCode: Int = Activity.RESULT_OK
     ): WorkspaceAuthOutcome {
-        val cache = if (forTasks) taskTokenCache else tokenCache
-        val statusFlow = if (forTasks) _taskStatus else _status
-        if (data == null) {
-            statusFlow.value = GoogleWorkspaceAuthStatus.DISCONNECTED
+        if (resultCode == Activity.RESULT_CANCELED || data == null) {
+            refreshStatusAfterFailure(scope)
             return WorkspaceAuthOutcome.Unavailable("Google authorization was cancelled.")
         }
         val appContext = context.applicationContext ?: context
@@ -207,24 +254,104 @@ object GoogleWorkspaceAuthManager {
                 .getAuthorizationResultFromIntent(data)
             val token = result.accessToken?.trim().orEmpty()
             if (token.isNotEmpty()) {
-                cache.set(
-                    CachedToken(
-                        token = token,
-                        expiresAtMs = System.currentTimeMillis() + TOKEN_CACHE_TTL_MS
-                    )
-                )
-                statusFlow.value = GoogleWorkspaceAuthStatus.CONNECTED
+                storeTokenForScope(scope, token, result.grantedScopes)
                 WorkspaceAuthOutcome.Authorized(token)
             } else {
-                statusFlow.value = GoogleWorkspaceAuthStatus.DISCONNECTED
+                refreshStatusAfterFailure(scope)
                 WorkspaceAuthOutcome.Unavailable("Google authorization did not grant workspace access.")
             }
         } catch (e: Exception) {
-            AppLog.w(TAG, "Failed to parse authorization intent result: ${e.javaClass.simpleName}")
-            statusFlow.value = GoogleWorkspaceAuthStatus.DISCONNECTED
-            WorkspaceAuthOutcome.Unavailable(
-                e.localizedMessage ?: "Google authorization failed."
-            )
+            AppLog.w(TAG, "Failed to parse authorization intent result (${scope.name}): ${e.javaClass.simpleName}")
+            refreshStatusAfterFailure(scope)
+            WorkspaceAuthOutcome.Unavailable(formatAuthError(e, scope))
+        }
+    }
+
+    private fun scopesFor(scope: WorkspaceAuthScope): List<Scope> = when (scope) {
+        WorkspaceAuthScope.DRIVE_AND_COLAB -> DRIVE_AND_COLAB_SCOPES
+        WorkspaceAuthScope.DRIVE_ONLY -> DRIVE_SCOPES
+        WorkspaceAuthScope.COLAB_ONLY -> COLAB_SCOPES
+        WorkspaceAuthScope.TASKS -> TASK_SCOPES
+    }
+
+    private fun storeTokenForScope(
+        scope: WorkspaceAuthScope,
+        token: String,
+        grantedScopes: List<String>? = null
+    ) {
+        val entry = CachedToken(
+            token = token,
+            expiresAtMs = System.currentTimeMillis() + TOKEN_CACHE_TTL_MS
+        )
+        when (scope) {
+            WorkspaceAuthScope.DRIVE_AND_COLAB -> {
+                val hasDrive = grantedScopes.isNullOrEmpty() || SCOPE_DRIVE_FILE in grantedScopes
+                val hasColab = grantedScopes.isNullOrEmpty() || SCOPE_COLAB in grantedScopes
+                if (hasDrive && hasColab) {
+                    tokenCache.set(entry)
+                }
+                if (hasDrive) {
+                    driveTokenCache.set(entry)
+                }
+                if (hasColab) {
+                    colabTokenCache.set(entry)
+                }
+                refreshCombinedStatus()
+            }
+            WorkspaceAuthScope.DRIVE_ONLY -> {
+                driveTokenCache.set(entry)
+                _status.value = GoogleWorkspaceAuthStatus.CONNECTED
+            }
+            WorkspaceAuthScope.COLAB_ONLY -> {
+                colabTokenCache.set(entry)
+                _status.value = GoogleWorkspaceAuthStatus.CONNECTED
+            }
+            WorkspaceAuthScope.TASKS -> {
+                taskTokenCache.set(entry)
+                if (grantedScopes.isNullOrEmpty() || SCOPE_DRIVE_FILE in grantedScopes) {
+                    driveTokenCache.set(entry)
+                }
+                _taskStatus.value = GoogleWorkspaceAuthStatus.CONNECTED
+                refreshCombinedStatus()
+            }
+        }
+    }
+
+    private fun refreshCombinedStatus() {
+        val now = System.currentTimeMillis()
+        val hasAny = listOf(tokenCache.get(), driveTokenCache.get(), colabTokenCache.get())
+            .any { it?.isValid(now) == true }
+        _status.value = if (hasAny) GoogleWorkspaceAuthStatus.CONNECTED else GoogleWorkspaceAuthStatus.DISCONNECTED
+    }
+
+    private fun refreshStatusAfterFailure(scope: WorkspaceAuthScope) {
+        if (scope == WorkspaceAuthScope.TASKS) {
+            val valid = taskTokenCache.get()?.isValid(System.currentTimeMillis()) == true
+            _taskStatus.value = if (valid) GoogleWorkspaceAuthStatus.CONNECTED else GoogleWorkspaceAuthStatus.DISCONNECTED
+        } else {
+            refreshCombinedStatus()
+        }
+    }
+
+    private fun formatAuthError(e: Exception, scope: WorkspaceAuthScope): String {
+        val apiCode = (e as? ApiException)?.statusCode
+        return when (apiCode) {
+            CommonStatusCodes.DEVELOPER_ERROR ->
+                "Google OAuth isn't configured for this app signature/package (code 10). Check SHA-1/SHA-256 and OAuth client settings in Google Cloud Console."
+            CommonStatusCodes.NETWORK_ERROR ->
+                "Network error while connecting to Google. Check your connection and try again."
+            CommonStatusCodes.SIGN_IN_REQUIRED ->
+                "Please sign in with your Google account first."
+            CommonStatusCodes.CANCELED ->
+                "Google authorization was cancelled."
+            else -> {
+                val hint = if (scope == WorkspaceAuthScope.COLAB_ONLY) {
+                    "Make sure the Colaboratory API and scope are enabled in Google Cloud Console."
+                } else {
+                    "Google Workspace authorization is unavailable on this device."
+                }
+                e.localizedMessage?.takeIf { it.isNotBlank() } ?: hint
+            }
         }
     }
 

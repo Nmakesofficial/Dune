@@ -127,14 +127,16 @@ fun AccountPage(
 
     var showRenameDialog by remember { mutableStateOf(false) }
     var showEmailDialog by remember { mutableStateOf(false) }
+    var showWishlistSection by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showDeleteAccountConfirm by remember { mutableStateOf(false) }
     var activeLegalDialog by remember { mutableStateOf<String?>(null) }
+    val dividerColor = colors.inputBorder.copy(alpha = if (colors.isDark) 0.35f else 0.55f)
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(soft.sheetBg)
+            .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .testTag("account_fullscreen_page"),
@@ -145,15 +147,15 @@ fun AccountPage(
                 .fillMaxSize()
                 .widthIn(max = 640.dp)
         ) {
-            // Centered clean top bar with circular elevated back button
-            Row(
+            // Minimal centered top bar with soft circular back button
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Box(
                     modifier = Modifier
+                        .align(Alignment.CenterStart)
                         .size(48.dp)
                         .minimumInteractiveComponentSize()
                         .clip(CircleShape)
@@ -163,20 +165,16 @@ fun AccountPage(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
-                            .softPremiumSurface(
-                                tokens = soft,
-                                cornerRadius = 20.dp,
-                                backgroundColor = soft.cardSurface,
-                                elevation = soft.smallShadow
-                            ),
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(colors.inputBg),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = if (isArabic) "رجوع" else "Back",
-                            tint = soft.inkPrimary,
-                            modifier = Modifier.size(19.dp)
+                            tint = colors.headingInk,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -185,655 +183,474 @@ fun AccountPage(
                     style = MaterialTheme.typography.titleLarge.copy(
                         fontFamily = uiFont,
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 19.sp,
+                        fontSize = 21.sp,
                         letterSpacing = 0.sp
                     ),
                     color = colors.headingInk,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 56.dp)
                 )
-                Spacer(modifier = Modifier.size(48.dp))
             }
 
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                    .padding(horizontal = 20.dp)
             ) {
-                // Hero Profile Card (Minimal Soft Premium monochrome)
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Centered Hero Avatar with overlapping edit pencil badge
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .softPremiumSurface(
-                            tokens = soft,
-                            cornerRadius = 26.dp,
-                            backgroundColor = soft.cardSurface,
-                            elevation = soft.cardShadow
-                        )
-                        .padding(horizontal = 22.dp, vertical = 22.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Avatar with soft neutral surface & monochrome verified check
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Box(
+                        modifier = Modifier
+                            .size(112.dp)
+                            .clickable(
+                                enabled = canChangeName,
+                                role = Role.Button,
+                                onClick = { showRenameDialog = true }
+                            ),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(modifier = Modifier.size(68.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(66.dp)
-                                    .clip(CircleShape)
-                                    .background(soft.iconWell)
-                                    .border(0.8.dp, soft.hairline, CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                ThinAccountIcon(
-                                    tint = soft.inkPrimary,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .align(Alignment.BottomEnd)
-                                    .clip(CircleShape)
-                                    .background(soft.primaryBg)
-                                    .border(2.dp, soft.cardSurface, CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = soft.primaryInk,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            }
-                        }
-
-                        // Monochrome Plan badge pill (non-wrapping)
-                        SoftPremiumPill(
-                            text = preferences.plan.name,
-                            fontFamily = fonts.mono,
-                            selected = true,
-                            fontSize = 11.sp,
-                            horizontalPadding = 12.dp,
-                            verticalPadding = 5.dp,
-                            textDirection = TextDirection.Ltr
-                        )
-                    }
-
-                    // Name + Email block (Email strictly LTR so .com never wraps in Arabic RTL)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            Text(
-                                text = account.email,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = fonts.latin,
-                                    fontSize = 13.sp,
-                                    textDirection = TextDirection.Ltr
-                                ),
-                                color = colors.muted,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = if (isArabic) TextAlign.End else TextAlign.Start,
-                                modifier = Modifier.fillMaxWidth()
+                        Box(
+                            modifier = Modifier
+                                .size(104.dp)
+                                .clip(CircleShape)
+                                .background(colors.inputBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ThinAccountIcon(
+                                tint = colors.headingInk.copy(alpha = 0.9f),
+                                modifier = Modifier.size(54.dp)
                             )
                         }
-                        Text(
-                            text = account.displayName,
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontFamily = uiFont,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 22.sp,
-                                letterSpacing = 0.sp,
-                                textDirection = TextDirection.Content
-                            ),
-                            color = colors.headingInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    // Clean icon-meta stack (Constructor X style)
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ProfileMetaRow(
-                            icon = Icons.Outlined.ChatBubbleOutline,
-                            text = if (isArabic) {
-                                "$sessionCount محادثة محفوظة محلياً"
-                            } else {
-                                "$sessionCount saved conversation${if (sessionCount == 1) "" else "s"}"
-                            },
-                            uiFont = uiFont
-                        )
-                        ProfileMetaRow(
-                            icon = Icons.Outlined.FavoriteBorder,
-                            text = if (isArabic) {
-                                "${wishlist.size} عنصر في قائمة التسوق"
-                            } else {
-                                "${wishlist.size} saved shopping item${if (wishlist.size == 1) "" else "s"}"
-                            },
-                            uiFont = uiFont
-                        )
-                        ProfileMetaRow(
-                            icon = Icons.Outlined.Smartphone,
-                            text = if (isArabic) {
-                                "تخزين محلي خاص على جهازك"
-                            } else {
-                                "Local-first storage on this device"
-                            },
-                            uiFont = uiFont
-                        )
-                    }
-
-                    // Action pills row (Primary Edit Name + Secondary Email, 48dp touch height)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SoftPremiumPrimaryButton(
-                            onClick = { showRenameDialog = true },
-                            enabled = canChangeName,
-                            modifier = Modifier.testTag("account_edit_name_button")
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(if (colors.isDark) Color(0xFF343436) else colors.surfaceHigh)
+                                .border(2.dp, colors.background, CircleShape),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = if (canChangeName) Icons.Outlined.Edit else Icons.Outlined.Lock,
-                                contentDescription = null,
-                                tint = if (canChangeName) soft.primaryInk else soft.inkMuted,
+                                contentDescription = if (isArabic) "تعديل" else "Edit",
+                                tint = colors.headingInk,
                                 modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (canChangeName) {
-                                    if (isArabic) "تعديل الاسم" else "Edit name"
-                                } else {
-                                    if (isArabic) "متبقي $remainingDays يوم" else "${remainingDays}d lock"
-                                },
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontFamily = uiFont,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp,
-                                    letterSpacing = 0.sp
-                                ),
-                                color = if (canChangeName) soft.primaryInk else soft.inkMuted,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        SoftPremiumSecondaryButton(
-                            onClick = { showEmailDialog = true },
-                            modifier = Modifier.testTag("account_edit_email_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Email,
-                                contentDescription = null,
-                                tint = soft.secondaryInk,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isArabic) "البريد" else "Email",
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontFamily = uiFont,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 13.sp,
-                                    letterSpacing = 0.sp
-                                ),
-                                color = soft.secondaryInk,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = account.email,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = fonts.latin,
+                                fontSize = 14.5.sp,
+                                textDirection = TextDirection.Ltr
+                            ),
+                            color = colors.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button) { showEmailDialog = true }
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .testTag("account_edit_email_button")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+
                     Text(
-                        text = if (canChangeName) {
-                            if (isArabic) {
-                                "يمكن تغيير اسم العرض مرة واحدة كل 90 يوماً (3 أشهر)."
-                            } else {
-                                "Display name can be changed once every 90 days."
-                            }
-                        } else {
-                            if (isArabic) {
-                                "تعديل الاسم مقفول لمدة $remainingDays يوماً (متاح في $nextEligibleLabel)."
-                            } else {
-                                "Name change locked · next eligible on $nextEligibleLabel."
-                            }
-                        },
-                        style = MaterialTheme.typography.labelSmall.copy(
+                        text = account.displayName,
+                        style = MaterialTheme.typography.headlineSmall.copy(
                             fontFamily = uiFont,
-                            fontSize = 11.5.sp,
-                            letterSpacing = 0.sp
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 22.sp,
+                            letterSpacing = (-0.2).sp,
+                            textDirection = TextDirection.Content
                         ),
-                        color = if (canChangeName) soft.inkMuted else soft.inkSecondary
+                        color = colors.headingInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp)
                     )
                 }
 
-                // AI Training Data Controls (Grouped Seva Kogaev style)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = if (isArabic) "بيانات تدريب الذكاء الاصطناعي" else "AI Training Data",
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontFamily = uiFont,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.5.sp,
-                                letterSpacing = 0.sp
-                            ),
-                            color = colors.headingInk
-                        )
-                        Text(
-                            text = if (isArabic) "الكل متوقف افتراضياً لحماية خصوصيتك" else "All off by default to keep your chats private",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = uiFont,
-                                fontSize = 12.sp,
-                                letterSpacing = 0.sp
-                            ),
-                            color = colors.muted
-                        )
-                    }
+                Spacer(modifier = Modifier.height(22.dp))
+                HorizontalDivider(color = dividerColor, thickness = 0.75.dp)
+                Spacer(modifier = Modifier.height(6.dp))
 
+                // Summary / Stats rows matching screenshot 1
+                ProfileNavRow(
+                    icon = Icons.Outlined.ChatBubbleOutline,
+                    title = if (isArabic) {
+                        "$sessionCount محادثات محفوظة حالياً"
+                    } else {
+                        "$sessionCount saved conversation${if (sessionCount == 1) "" else "s"}"
+                    },
+                    uiFont = uiFont,
+                    tag = "account_saved_chats_row",
+                    onClick = onClose
+                )
+                ProfileNavRow(
+                    icon = Icons.Outlined.FavoriteBorder,
+                    title = if (isArabic) {
+                        "${wishlist.size} عنصر في قائمة التسوق"
+                    } else {
+                        "${wishlist.size} saved shopping item${if (wishlist.size == 1) "" else "s"}"
+                    },
+                    uiFont = uiFont,
+                    tag = "account_wishlist_summary_row",
+                    onClick = { showWishlistSection = !showWishlistSection }
+                )
+                ProfileNavRow(
+                    icon = Icons.Outlined.Smartphone,
+                    title = if (isArabic) {
+                        "تخزين خفي خاص على جهازك"
+                    } else {
+                        "Private on-device storage"
+                    },
+                    uiFont = uiFont,
+                    tag = "account_storage_row",
+                    onClick = onExportAllChats
+                )
+
+                // Optional expandable wishlist items inline when tapped
+                if (showWishlistSection && wishlist.isNotEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .softPremiumSurface(
-                                tokens = soft,
-                                cornerRadius = 24.dp,
-                                backgroundColor = soft.cardSurface,
-                                elevation = soft.cardShadow
-                            )
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .padding(vertical = 8.dp)
                     ) {
-                        val t = preferences.trainingData
-                        AccountIconToggleRow(
-                            icon = Icons.Outlined.ChatBubbleOutline,
-                            tileBg = tileBg,
-                            title = if (isArabic) "المحادثات النصية" else "Text conversations",
-                            checked = t.shareTextChats,
-                            onCheckedChange = { onUpdateTrainingData(t.copy(shareTextChats = it)) },
-                            uiFont = uiFont,
-                            tag = "train_text_switch"
-                        )
-                        AccountInsetDivider()
-                        AccountIconToggleRow(
-                            icon = Icons.Outlined.MicNone,
-                            tileBg = tileBg,
-                            title = if (isArabic) "المحادثات الصوتية" else "Voice conversations",
-                            subtitle = if (isArabic) "متزامن مع خصوصية الصوت" else "Synced with Voice privacy",
-                            checked = t.shareVoiceChats,
-                            onCheckedChange = { onUpdateTrainingData(t.copy(shareVoiceChats = it)) },
-                            uiFont = uiFont,
-                            tag = "train_voice_switch"
-                        )
-                        AccountInsetDivider()
-                        AccountIconToggleRow(
-                            icon = Icons.Outlined.Code,
-                            tileBg = tileBg,
-                            title = if (isArabic) "مقاطع الكود والمشاريع" else "Code snippets & projects",
-                            checked = t.shareCodeSnippets,
-                            onCheckedChange = { onUpdateTrainingData(t.copy(shareCodeSnippets = it)) },
-                            uiFont = uiFont,
-                            tag = "train_code_switch"
-                        )
-                        AccountInsetDivider()
-                        AccountIconToggleRow(
-                            icon = Icons.Outlined.FolderOpen,
-                            tileBg = tileBg,
-                            title = if (isArabic) "الملفات والصور المرفوعة" else "Uploaded files & images",
-                            checked = t.shareUploadedFiles,
-                            onCheckedChange = { onUpdateTrainingData(t.copy(shareUploadedFiles = it)) },
-                            uiFont = uiFont,
-                            tag = "train_files_switch"
-                        )
-                        AccountInsetDivider()
-                        AccountIconToggleRow(
-                            icon = Icons.Outlined.ShoppingBag,
-                            tileBg = tileBg,
-                            title = if (isArabic) "تفضيلات التسوق" else "Shopping signals",
-                            checked = t.shareShoppingSignals,
-                            onCheckedChange = { onUpdateTrainingData(t.copy(shareShoppingSignals = it)) },
-                            uiFont = uiFont,
-                            tag = "train_shopping_switch"
-                        )
-                        AccountInsetDivider()
-                        AccountIconToggleRow(
-                            icon = Icons.Outlined.BarChart,
-                            tileBg = tileBg,
-                            title = if (isArabic) "إحصاءات الاستخدام المجهولة" else "Anonymous usage analytics",
-                            subtitle = if (isArabic) "عدّاد الميزات والأخطاء فقط، بلا محتوى محادثات" else "Feature and error counts only, never message content",
-                            checked = preferences.analyticsConsent,
-                            onCheckedChange = onSetAnalyticsConsent,
-                            uiFont = uiFont,
-                            tag = "analytics_consent_switch"
-                        )
-                    }
-                }
-
-                // Saved Shopping Wishlist
-                if (wishlist.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = if (isArabic) "قائمة التسوق المحفوظة" else "Saved Wishlist",
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontFamily = uiFont,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.5.sp,
-                                letterSpacing = 0.sp
-                            ),
-                            color = colors.headingInk,
-                            modifier = Modifier.padding(horizontal = 6.dp)
-                        )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .softPremiumSurface(
-                                    tokens = soft,
-                                    cornerRadius = 24.dp,
-                                    backgroundColor = soft.cardSurface,
-                                    elevation = soft.cardShadow
+                        wishlist.forEachIndexed { idx, item ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ShoppingBag,
+                                    contentDescription = item.title,
+                                    tint = colors.muted,
+                                    modifier = Modifier.size(20.dp)
                                 )
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            wishlist.forEachIndexed { idx, item ->
-                                if (idx > 0) {
-                                    SoftPremiumDivider()
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    SoftPremiumIconWell(
-                                        size = 48.dp,
-                                        cornerRadius = 12.dp
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.ShoppingBag,
-                                            contentDescription = item.title,
-                                            tint = soft.inkPrimary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = uiFont,
+                                            fontWeight = FontWeight.Medium,
+                                            textDirection = TextDirection.Content
+                                        ),
+                                        color = colors.headingInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                         Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontFamily = uiFont,
-                                                fontWeight = FontWeight.Medium,
-                                                textDirection = TextDirection.Content
+                                            text = "${item.retailer} · ${item.selectedSize} · $${String.format(Locale.US, "%.2f", item.priceUsd)}",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = fonts.mono,
+                                                fontSize = 11.sp,
+                                                textDirection = TextDirection.Ltr
                                             ),
-                                            color = colors.headingInk,
+                                            color = colors.muted,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                            Text(
-                                                text = "${item.retailer} · ${item.selectedSize} · $${String.format(Locale.US, "%.2f", item.priceUsd)}",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontFamily = fonts.mono,
-                                                    fontSize = 11.sp,
-                                                    textDirection = TextDirection.Ltr
-                                                ),
-                                                color = colors.muted,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis,
-                                                textAlign = if (isArabic) TextAlign.End else TextAlign.Start,
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = { onOpenWishlistUrl(item.externalUrl) },
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                            contentDescription = if (isArabic) "فتح المتجر" else "Open store",
-                                            tint = soft.inkPrimary,
-                                            modifier = Modifier.size(17.dp)
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = if (isArabic) TextAlign.End else TextAlign.Start,
+                                            modifier = Modifier.fillMaxWidth()
                                         )
                                     }
-                                    IconButton(
-                                        onClick = { onRemoveWishlistItem(item.offerId) },
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.DeleteOutline,
-                                            contentDescription = if (isArabic) "إزالة" else "Remove",
-                                            tint = colors.muted,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
+                                }
+                                IconButton(
+                                    onClick = { onOpenWishlistUrl(item.externalUrl) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = if (isArabic) "فتح المتجر" else "Open store",
+                                        tint = colors.headingInk,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemoveWishlistItem(item.offerId) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = if (isArabic) "إزالة" else "Remove",
+                                        tint = colors.muted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                             }
                         }
                     }
                 }
 
-                // Legal grouped card
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Full-width soft pill "Edit name" button matching screenshot 1
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .clip(CircleShape)
+                        .background(colors.inputBg)
+                        .clickable(
+                            enabled = canChangeName,
+                            role = Role.Button,
+                            onClick = { showRenameDialog = true }
+                        )
+                        .padding(horizontal = 20.dp)
+                        .testTag("account_edit_name_button"),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        text = if (isArabic) "القانونية والخصوصية" else "Legal",
+                        text = if (canChangeName) {
+                            if (isArabic) "تعديل الاسم" else "Edit name"
+                        } else {
+                            if (isArabic) "متبقي $remainingDays يوم" else "Locked · ${remainingDays}d left"
+                        },
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontFamily = uiFont,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.5.sp,
-                            letterSpacing = 0.sp
+                            fontSize = 15.5.sp
                         ),
-                        color = colors.headingInk,
-                        modifier = Modifier.padding(horizontal = 6.dp)
-                    )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .softPremiumSurface(
-                                tokens = soft,
-                                cornerRadius = 24.dp,
-                                backgroundColor = soft.cardSurface,
-                                elevation = soft.cardShadow
-                            )
-                            .padding(vertical = 4.dp)
-                    ) {
-                        AccountNavRow(
-                            icon = Icons.Outlined.Description,
-                            tileBg = tileBg,
-                            title = if (isArabic) "شروط الخدمة" else "Terms of Service",
-                            uiFont = uiFont,
-                            tag = "account_terms_row",
-                            onClick = { activeLegalDialog = "terms" }
-                        )
-                        AccountInsetDivider(horizontal = 16.dp)
-                        AccountNavRow(
-                            icon = Icons.Outlined.PrivacyTip,
-                            tileBg = tileBg,
-                            title = if (isArabic) "سياسة الخصوصية" else "Privacy Policy",
-                            uiFont = uiFont,
-                            tag = "account_privacy_row",
-                            onClick = { activeLegalDialog = "privacy" }
-                        )
-                    }
-                }
-
-                // Bottom Data Actions — generous contentPadding + single-line non-wrapping text
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onExportAllChats,
-                        enabled = sessionCount > 0,
-                        shape = CircleShape,
-                        border = androidx.compose.foundation.BorderStroke(0.6.dp, soft.hairline),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = soft.cardSurface,
-                            contentColor = soft.inkPrimary,
-                            disabledContainerColor = soft.subtleFill,
-                            disabledContentColor = soft.inkMuted
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("account_export_chats_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isArabic) "تصدير الكل" else "Export all",
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontFamily = uiFont,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 13.sp,
-                                letterSpacing = 0.sp
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { showClearConfirm = true },
-                        enabled = sessionCount > 0,
-                        shape = CircleShape,
-                        border = androidx.compose.foundation.BorderStroke(
-                            0.6.dp,
-                            if (sessionCount > 0) colors.danger.copy(alpha = 0.36f) else soft.hairline
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = soft.cardSurface,
-                            contentColor = colors.danger,
-                            disabledContainerColor = soft.subtleFill,
-                            disabledContentColor = soft.inkMuted
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("account_clear_sessions_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isArabic) "مسح المحادثات" else "Clear chats",
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontFamily = uiFont,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 13.sp,
-                                letterSpacing = 0.sp
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                // Sign out back to Dune Login Screen
-                OutlinedButton(
-                    onClick = onSignOut,
-                    enabled = !isDeletingAccount,
-                    shape = CircleShape,
-                    border = androidx.compose.foundation.BorderStroke(0.6.dp, soft.hairline),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = soft.cardSurface,
-                        contentColor = soft.inkPrimary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("account_sign_out_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Logout,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (isArabic) "تسجيل الخروج" else "Sign out",
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontFamily = uiFont,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 13.5.sp,
-                            letterSpacing = 0.sp
-                        ),
+                        color = if (canChangeName) colors.headingInk else colors.muted,
                         maxLines = 1,
-                        softWrap = false
+                        overflow = TextOverflow.Ellipsis
                     )
-                }
-
-                // Permanent In-App Account Deletion (Google Play policy)
-                OutlinedButton(
-                    onClick = { showDeleteAccountConfirm = true },
-                    enabled = !isDeletingAccount,
-                    shape = CircleShape,
-                    border = androidx.compose.foundation.BorderStroke(
-                        0.6.dp,
-                        colors.danger.copy(alpha = 0.42f)
-                    ),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = soft.cardSurface,
-                        contentColor = colors.danger,
-                        disabledContainerColor = soft.subtleFill,
-                        disabledContentColor = soft.inkMuted
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("account_delete_button")
-                ) {
                     Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
+                        imageVector = if (canChangeName) Icons.Outlined.Edit else Icons.Outlined.Lock,
                         contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = when {
-                            isDeletingAccount && isArabic -> "جارٍ حذف الحساب..."
-                            isDeletingAccount -> "Deleting account..."
-                            isArabic -> "حذف الحساب نهائياً"
-                            else -> "Delete account"
-                        },
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontFamily = uiFont,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 13.5.sp,
-                            letterSpacing = 0.sp
-                        ),
-                        maxLines = 1,
-                        softWrap = false
+                        tint = if (canChangeName) colors.headingInk else colors.muted,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .size(19.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = if (canChangeName) {
+                        if (isArabic) {
+                            "يمكن تغيير اسم العرض مرة واحدة كل 90 يوماً (3 أشهر)."
+                        } else {
+                            "Display name can be changed once every 90 days (3 months)."
+                        }
+                    } else {
+                        if (isArabic) {
+                            "تعديل الاسم مقفول لمدة $remainingDays يوماً (متاح في $nextEligibleLabel)."
+                        } else {
+                            "Name change locked · next eligible on $nextEligibleLabel."
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = uiFont,
+                        fontSize = 12.5.sp
+                    ),
+                    color = colors.muted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(34.dp))
+
+                // AI Training Data Section (flat unboxed list matching screenshot 2)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = if (isArabic) "بيانات تدريب الذكاء الاصطناعي" else "AI training data",
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontFamily = uiFont,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp,
+                            letterSpacing = (-0.2).sp
+                        ),
+                        color = colors.headingInk
+                    )
+                    Text(
+                        text = if (isArabic) "الكل متوقف افتراضياً لحماية خصوصيتك" else "All off by default to protect your privacy",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = uiFont,
+                            fontSize = 13.5.sp
+                        ),
+                        color = colors.muted
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                val t = preferences.trainingData
+                AccountFlatToggleRow(
+                    icon = Icons.Outlined.ChatBubbleOutline,
+                    title = if (isArabic) "المحادثات النصية" else "Text conversations",
+                    subtitle = if (isArabic) "مشاركة محتوى محادثاتك مع نماذج الذكاء الاصطناعي" else "Share your chat content with AI models",
+                    checked = t.shareTextChats,
+                    onCheckedChange = { onUpdateTrainingData(t.copy(shareTextChats = it)) },
+                    uiFont = uiFont,
+                    tag = "train_text_switch"
+                )
+                HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                AccountFlatToggleRow(
+                    icon = Icons.Outlined.MicNone,
+                    title = if (isArabic) "المحادثات الصوتية" else "Voice conversations",
+                    subtitle = if (isArabic) "مشاركة أصواتك مع نماذج الذكاء الاصطناعي" else "Share voice conversations with AI models",
+                    checked = t.shareVoiceChats,
+                    onCheckedChange = { onUpdateTrainingData(t.copy(shareVoiceChats = it)) },
+                    uiFont = uiFont,
+                    tag = "train_voice_switch"
+                )
+                HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                AccountFlatToggleRow(
+                    icon = Icons.Outlined.Code,
+                    title = if (isArabic) "مقاطع الكود والمشاريع" else "Code snippets & projects",
+                    subtitle = if (isArabic) "مشاركة أكوادك ومشاريعك البرمجية" else "Share code snippets and software projects",
+                    checked = t.shareCodeSnippets,
+                    onCheckedChange = { onUpdateTrainingData(t.copy(shareCodeSnippets = it)) },
+                    uiFont = uiFont,
+                    tag = "train_code_switch"
+                )
+                HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                AccountFlatToggleRow(
+                    icon = Icons.Outlined.FolderOpen,
+                    title = if (isArabic) "الملفات والصور المرفوعة" else "Uploaded files & images",
+                    subtitle = if (isArabic) "استخدام ملفاتك لتحسين التجربة" else "Use your files to improve the experience",
+                    checked = t.shareUploadedFiles,
+                    onCheckedChange = { onUpdateTrainingData(t.copy(shareUploadedFiles = it)) },
+                    uiFont = uiFont,
+                    tag = "train_files_switch"
+                )
+                HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                AccountFlatToggleRow(
+                    icon = Icons.Outlined.ShoppingBag,
+                    title = if (isArabic) "تفضيلات التسوق" else "Shopping preferences",
+                    subtitle = if (isArabic) "تحليل اهتماماتك واقتراحات أفضل" else "Analyze interests for better recommendations",
+                    checked = t.shareShoppingSignals,
+                    onCheckedChange = { onUpdateTrainingData(t.copy(shareShoppingSignals = it)) },
+                    uiFont = uiFont,
+                    tag = "train_shopping_switch"
+                )
+                HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                AccountFlatToggleRow(
+                    icon = Icons.Outlined.BarChart,
+                    title = if (isArabic) "إحصاءات الاستخدام المجهولة" else "Anonymous usage stats",
+                    subtitle = if (isArabic) "مساعدة في تحسين الخدمة عبر بيانات إحصائية مجهولة الهوية" else "Help improve the app with anonymous feature counts",
+                    checked = preferences.analyticsConsent,
+                    onCheckedChange = onSetAnalyticsConsent,
+                    uiFont = uiFont,
+                    tag = "analytics_consent_switch"
+                )
+
+                Spacer(modifier = Modifier.height(26.dp))
+
+                // Legal & Privacy Section (flat unboxed list matching screenshot 2)
+                Text(
+                    text = if (isArabic) "القانونية والخصوصية" else "Legal & privacy",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = uiFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        letterSpacing = (-0.2).sp
+                    ),
+                    color = colors.headingInk
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                ProfileNavRow(
+                    icon = Icons.Outlined.Description,
+                    title = if (isArabic) "شروط الخدمة" else "Terms of Service",
+                    uiFont = uiFont,
+                    tag = "account_terms_row",
+                    onClick = { activeLegalDialog = "terms" }
+                )
+                HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                ProfileNavRow(
+                    icon = Icons.Outlined.PrivacyTip,
+                    title = if (isArabic) "سياسة الخصوصية" else "Privacy Policy",
+                    uiFont = uiFont,
+                    tag = "account_privacy_row",
+                    onClick = { activeLegalDialog = "privacy" }
+                )
+
+                Spacer(modifier = Modifier.height(22.dp))
+
+                // Quiet flat account management rows (retaining all existing functionality)
+                ProfileNavRow(
+                    icon = Icons.Outlined.Email,
+                    title = if (isArabic) "تحديث البريد الإلكتروني" else "Update email",
+                    uiFont = uiFont,
+                    tag = "account_update_email_row",
+                    onClick = { showEmailDialog = true }
+                )
+                if (sessionCount > 0) {
+                    HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                    ProfileNavRow(
+                        icon = Icons.Rounded.Download,
+                        title = if (isArabic) "تصدير جميع المحادثات" else "Export all chats",
+                        uiFont = uiFont,
+                        tag = "account_export_chats_button",
+                        onClick = onExportAllChats
+                    )
+                    HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                    ProfileNavRow(
+                        icon = Icons.Outlined.DeleteOutline,
+                        title = if (isArabic) "مسح المحادثات" else "Clear chats",
+                        uiFont = uiFont,
+                        tint = colors.danger,
+                        tag = "account_clear_sessions_button",
+                        onClick = { showClearConfirm = true }
+                    )
+                }
+                HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                ProfileNavRow(
+                    icon = Icons.AutoMirrored.Rounded.Logout,
+                    title = if (isArabic) "تسجيل الخروج" else "Sign out",
+                    uiFont = uiFont,
+                    enabled = !isDeletingAccount,
+                    tag = "account_sign_out_button",
+                    onClick = onSignOut
+                )
+                HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
+                ProfileNavRow(
+                    icon = Icons.Outlined.DeleteOutline,
+                    title = when {
+                        isDeletingAccount && isArabic -> "جارٍ حذف الحساب..."
+                        isDeletingAccount -> "Deleting account..."
+                        isArabic -> "حذف الحساب نهائياً"
+                        else -> "Delete account"
+                    },
+                    uiFont = uiFont,
+                    tint = colors.danger,
+                    enabled = !isDeletingAccount,
+                    tag = "account_delete_button",
+                    onClick = { showDeleteAccountConfirm = true }
+                )
+
+                Spacer(modifier = Modifier.height(32.dp))
             }
         }
     }
@@ -1059,140 +876,122 @@ fun AccountPage(
 }
 
 @Composable
-private fun ProfileMetaRow(
+private fun ProfileNavRow(
     icon: ImageVector,
-    text: String,
-    uiFont: FontFamily
-) {
-    val colors = DuneTheme.colors
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = colors.muted,
-            modifier = Modifier.size(17.dp)
-        )
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = uiFont,
-                fontSize = 13.5.sp,
-                letterSpacing = 0.sp
-            ),
-            color = colors.bodyInk,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun AccountIconToggleRow(
-    icon: ImageVector,
-    tileBg: Color,
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    uiFont: FontFamily,
-    tag: String,
-    subtitle: String? = null
-) {
-    val colors = DuneTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(tileBg),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = colors.primaryInk.copy(alpha = 0.86f),
-                modifier = Modifier.size(18.dp)
-            )
-        }
-        Box(modifier = Modifier.weight(1f)) {
-            SettingsToggleItem(
-                title = title,
-                subtitle = subtitle,
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                uiFont = uiFont,
-                tag = tag
-            )
-        }
-    }
-}
-
-@Composable
-private fun AccountNavRow(
-    icon: ImageVector,
-    tileBg: Color,
     title: String,
     uiFont: FontFamily,
     tag: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    tint: Color? = null,
+    enabled: Boolean = true
 ) {
     val colors = DuneTheme.colors
+    val effectiveTint = (tint ?: colors.headingInk).let { if (enabled) it else it.copy(alpha = 0.45f) }
     Row(
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(vertical = 15.dp, horizontal = 2.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(tileBg),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = colors.primaryInk.copy(alpha = 0.86f),
-                modifier = Modifier.size(18.dp)
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = effectiveTint,
+            modifier = Modifier.size(22.dp)
+        )
         Text(
             text = title,
-            style = MaterialTheme.typography.bodyMedium.copy(
+            style = MaterialTheme.typography.bodyLarge.copy(
                 fontFamily = uiFont,
                 fontWeight = FontWeight.Medium,
-                fontSize = 14.5.sp,
+                fontSize = 16.sp,
                 letterSpacing = 0.sp
             ),
-            color = colors.headingInk,
+            color = effectiveTint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
-            tint = colors.muted.copy(alpha = 0.7f),
+            tint = colors.muted.copy(alpha = if (enabled) 0.78f else 0.35f),
             modifier = Modifier.size(20.dp)
         )
     }
 }
 
 @Composable
-private fun AccountInsetDivider(horizontal: androidx.compose.ui.unit.Dp = 0.dp) {
-    val soft = rememberSoftPremiumTokens()
-    HorizontalDivider(
-        color = soft.divider,
-        thickness = 0.6.dp,
-        modifier = Modifier.padding(start = horizontal + 48.dp, end = horizontal)
-    )
+private fun AccountFlatToggleRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    uiFont: FontFamily,
+    tag: String
+) {
+    val colors = DuneTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+            .padding(vertical = 15.dp, horizontal = 2.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.headingInk,
+            modifier = Modifier.size(23.dp)
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontFamily = uiFont,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.5.sp,
+                    letterSpacing = 0.sp
+                ),
+                color = colors.headingInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = uiFont,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    letterSpacing = 0.sp
+                ),
+                color = colors.muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        androidx.compose.material3.Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = androidx.compose.material3.SwitchDefaults.colors(
+                checkedThumbColor = colors.background,
+                checkedTrackColor = colors.headingInk,
+                checkedBorderColor = Color.Transparent,
+                uncheckedThumbColor = if (colors.isDark) Color(0xFFD1D5DB) else Color.White,
+                uncheckedTrackColor = if (colors.isDark) Color(0xFF2E2E30) else Color(0xFFD5D7DC),
+                uncheckedBorderColor = Color.Transparent
+            )
+        )
+    }
 }

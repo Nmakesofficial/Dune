@@ -14,6 +14,10 @@
 
     <!-- Optional runtime permission for voice dictation and Voice Mode (SpeechRecognizer) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Keep active long-running AI builds alive when the user switches apps -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Required on Android 11+ (API 30+) to query on-device SpeechRecognizer availability -->
     <queries>
@@ -56,6 +60,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".service.GenerationKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>

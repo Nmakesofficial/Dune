@@ -24,8 +24,10 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -78,6 +80,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -100,7 +103,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringArrayResource
-import androidx.compose.ui.res.stringResource
+import com.example.ui.theme.appStringResource as stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -129,14 +132,16 @@ import com.example.model.SellerListingData
 import com.example.model.VoiceSessionState
 import com.example.ui.components.AccountPage
 import com.example.ui.components.ActiveConnectorsTopPill
-import com.example.ui.components.ArtifactsSheetContent
+import com.example.ui.components.ArtifactItemAction
+import com.example.ui.components.ArtifactsBrowserScreen
+import com.example.ui.components.collectArtifactsByCategory
 import com.example.ui.components.AssistantTypingRow
 import com.example.ui.components.AsymmetricHamburgerIcon
 import com.example.ui.components.ConversationTransferSheetContent
 import com.example.ui.components.DevAgentFullScreenIde
 import com.example.ui.components.GeneratedImageArtworkCanvas
 import com.example.ui.components.GhostIcon
-import com.example.ui.components.InConversationConnectorsPopup
+import com.example.ui.components.OnScreenConnectorsSheet
 import com.example.ui.components.AiTaskSheet
 import com.example.ui.components.ConnectorsHubSheet
 import com.example.ui.components.DuneCamelSvgHero
@@ -159,7 +164,10 @@ import com.example.ui.theme.containsArabicScript
 import com.example.ui.theme.isDominantlyArabic
 import com.example.viewmodel.ChatViewModel
 import com.example.voice.SpeechAssistant
+import com.example.voice.VoiceSentenceStreamer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -225,16 +233,21 @@ fun DuneChatScreen(
     val isArabicUi = uiState.preferences.language == AppLanguage.ARABIC
     val isOnline by remember(appContext) { observeOnline(appContext) }
         .collectAsStateWithLifecycle(initialValue = true)
+    var showOfflineBanner by remember { mutableStateOf(false) }
+    var editingUserMessage by remember { mutableStateOf<ChatMessage?>(null) }
 
-    // Stop streaming when the chat screen is left (not on rotation or other configuration changes).
-    DisposableEffect(viewModel) {
-        onDispose {
-            val activity = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
-                .filterIsInstance<Activity>()
-                .firstOrNull()
-            if (activity?.isChangingConfigurations != true) viewModel.stopGenerating()
+    LaunchedEffect(isOnline) {
+        if (!isOnline) {
+            showOfflineBanner = true
+            delay(3_500L)
+            showOfflineBanner = false
+        } else {
+            showOfflineBanner = false
         }
     }
+
+    // Keep active long-running AI responses running even when the user switches away or exits the app.
+    // Generation only stops when the user explicitly taps Stop (in-app or in the background notification).
 
     // Centralized AI Security Gateway hook: no chat prompt or checkout action bypasses the policy engine
     fun dispatchThroughSecurityGateway(promptText: String, onAllowed: () -> Unit) {
@@ -330,6 +343,182 @@ fun DuneChatScreen(
     val voiceNoMatchText = stringResource(R.string.voice_error_no_match)
     val voicePermissionNeededText = stringResource(R.string.voice_permission_needed)
 
+    val liveVoiceTurn = remember {
+        object {
+            @Volatile var activeTurnTag: String? = null
+            @Volatile var streamStarted: Boolean = false
+            @Volatile var autoResumeJob: Job? = null
+            @Volatile var consecutiveSilenceCount: Int = 0
+            @Volatile var consecutiveRecognizerErrors: Int = 0
+            val streamer = VoiceSentenceStreamer()
+            fun resetRetries() {
+                consecutiveSilenceCount = 0
+                consecutiveRecognizerErrors = 0
+            }
+            fun cancelAll() {
+                activeTurnTag = null
+                streamStarted = false
+                autoResumeJob?.cancel()
+                autoResumeJob = null
+                streamer.reset()
+            }
+        }
+    }
+
+    fun scheduleVoiceAutoResume(
+        assistant: SpeechAssistant,
+        delayMs: Long = 280L,
+        isSilenceRetry: Boolean = false,
+        isErrorRetry: Boolean = false,
+        errorFallbackMessage: String? = null
+    ) {
+        val maxSilenceRetries = 8
+        val maxErrorRetries = 3
+        if (isSilenceRetry) {
+            liveVoiceTurn.consecutiveSilenceCount++
+            if (liveVoiceTurn.consecutiveSilenceCount > maxSilenceRetries) {
+                liveVoiceTurn.autoResumeJob?.cancel()
+                liveVoiceTurn.autoResumeJob = null
+                if (viewModel.uiState.value.isVoiceModeOpen) {
+                    viewModel.updateVoiceState(VoiceSessionState.Idle)
+                }
+                return
+            }
+        }
+        if (isErrorRetry) {
+            liveVoiceTurn.consecutiveRecognizerErrors++
+            if (liveVoiceTurn.consecutiveRecognizerErrors > maxErrorRetries) {
+                liveVoiceTurn.autoResumeJob?.cancel()
+                liveVoiceTurn.autoResumeJob = null
+                if (viewModel.uiState.value.isVoiceModeOpen) {
+                    viewModel.updateVoiceState(
+                        VoiceSessionState.Error(errorFallbackMessage ?: voiceUnavailableText)
+                    )
+                }
+                return
+            }
+        }
+
+        liveVoiceTurn.autoResumeJob?.cancel()
+        liveVoiceTurn.autoResumeJob = scope.launch {
+            delay(delayMs)
+            // Wait briefly if the previous reply is still finishing trailing cleanup so Turn 2+ never drops.
+            var waitedMs = 0L
+            while (viewModel.uiState.value.isGenerating && waitedMs < 2_000L) {
+                delay(100L)
+                waitedMs += 100L
+            }
+            val latest = viewModel.uiState.value
+            if (
+                latest.isVoiceModeOpen &&
+                !latest.isSettingsSheetOpen &&
+                !latest.isGenerating &&
+                liveVoiceTurn.activeTurnTag == null &&
+                assistant.hasRecordAudioPermission() &&
+                assistant.isRecognitionAvailable()
+            ) {
+                viewModel.updateVoiceState(VoiceSessionState.Listening())
+                assistant.startListening(latest.preferences.resolvedVoiceLanguage().speechTag)
+            } else if (latest.isVoiceModeOpen && !latest.isGenerating && liveVoiceTurn.activeTurnTag == null) {
+                viewModel.updateVoiceState(VoiceSessionState.Idle)
+            }
+        }
+    }
+
+    fun dispatchRealtimeVoiceTurn(transcript: String, assistant: SpeechAssistant) {
+        val cleaned = transcript.trim()
+        if (cleaned.isEmpty()) return
+        liveVoiceTurn.cancelAll()
+        liveVoiceTurn.resetRetries()
+        // Never silently drop a user's voice turn if a previous reply is still wrapping up.
+        if (viewModel.uiState.value.isGenerating) {
+            viewModel.stopGenerating()
+        }
+        assistant.stopSpeaking(notifyListener = false)
+        viewModel.setSpeakingMessageId(null)
+        val turnTag = "voice_turn_${UUID.randomUUID()}"
+        liveVoiceTurn.activeTurnTag = turnTag
+        viewModel.updateVoiceState(VoiceSessionState.Processing(cleaned))
+
+        viewModel.sendVoiceTranscript(
+            transcript = cleaned,
+            onVoiceStreamDelta = { accumulated ->
+                if (liveVoiceTurn.activeTurnTag != turnTag) return@sendVoiceTranscript
+                val latest = viewModel.uiState.value
+                if (!latest.isVoiceModeOpen) return@sendVoiceTranscript
+                val prefs = latest.preferences
+                // Live Voice Mode should always speak replies aloud, independent of text-chat auto-read.
+                val readySentences = liveVoiceTurn.streamer.push(accumulated)
+                if (readySentences.isNotEmpty()) {
+                    if (!liveVoiceTurn.streamStarted) {
+                        liveVoiceTurn.streamStarted = true
+                        val langTag = if (containsArabicScript(accumulated)) {
+                            "ar-SA"
+                        } else {
+                            prefs.resolvedVoiceLanguage().speechTag
+                        }
+                        viewModel.setPaperPlayback(null, -1)
+                        viewModel.setSpeakingMessageId(turnTag)
+                        assistant.beginStreamSpeech(
+                            tagId = turnTag,
+                            languageTag = langTag,
+                            preset = prefs.voicePreset,
+                            pace = prefs.voicePace
+                        )
+                    }
+                    readySentences.forEach { sentence ->
+                        assistant.enqueueStreamSentence(turnTag, sentence)
+                    }
+                }
+                viewModel.updateVoiceState(VoiceSessionState.Speaking(accumulated))
+            },
+            onReplyReady = { reply ->
+                if (liveVoiceTurn.activeTurnTag != turnTag) return@sendVoiceTranscript
+                val latest = viewModel.uiState.value
+                val prefs = latest.preferences
+                if (latest.isVoiceModeOpen) {
+                    val tailSentences = liveVoiceTurn.streamer.flush(reply.text)
+                    if (!liveVoiceTurn.streamStarted) {
+                        liveVoiceTurn.streamStarted = true
+                        val langTag = if (reply.isArabicReply) {
+                            "ar-SA"
+                        } else {
+                            prefs.resolvedVoiceLanguage().speechTag
+                        }
+                        viewModel.setPaperPlayback(null, -1)
+                        viewModel.setSpeakingMessageId(turnTag)
+                        assistant.beginStreamSpeech(
+                            tagId = turnTag,
+                            languageTag = langTag,
+                            preset = prefs.voicePreset,
+                            pace = prefs.voicePace
+                        )
+                    }
+                    tailSentences.forEach { sentence ->
+                        assistant.enqueueStreamSentence(turnTag, sentence)
+                    }
+                    viewModel.updateVoiceState(VoiceSessionState.Speaking(reply.text))
+                    assistant.finalizeStreamSpeech(turnTag)
+                } else {
+                    liveVoiceTurn.cancelAll()
+                }
+            },
+            onVoiceTurnFailed = { reason ->
+                if (liveVoiceTurn.activeTurnTag != turnTag) return@sendVoiceTranscript
+                liveVoiceTurn.cancelAll()
+                assistant.stopSpeaking(notifyListener = false)
+                viewModel.setSpeakingMessageId(null)
+                if (viewModel.uiState.value.isVoiceModeOpen) {
+                    if (reason.isNotBlank()) {
+                        viewModel.updateVoiceState(VoiceSessionState.Error(reason))
+                    } else {
+                        viewModel.updateVoiceState(VoiceSessionState.Idle)
+                    }
+                }
+            }
+        )
+    }
+
     val speechAssistant = remember(appContext) {
         lateinit var assistantRef: SpeechAssistant
         assistantRef = SpeechAssistant(
@@ -337,6 +526,7 @@ fun DuneChatScreen(
             onPartialResult = { partial ->
                 val state = viewModel.uiState.value
                 if (state.isVoiceModeOpen) {
+                    liveVoiceTurn.resetRetries()
                     val prevAmp = (state.voiceState as? VoiceSessionState.Listening)?.amplitude ?: 0.25f
                     viewModel.updateVoiceState(VoiceSessionState.Listening(partial, prevAmp))
                 } else if (state.isDictatingInline) {
@@ -346,25 +536,9 @@ fun DuneChatScreen(
             onFinalResult = { finalText ->
                 val state = viewModel.uiState.value
                 if (state.isVoiceModeOpen) {
-                    viewModel.updateVoiceState(VoiceSessionState.Idle)
+                    liveVoiceTurn.resetRetries()
                     dispatchThroughSecurityGateway(finalText) {
-                        viewModel.sendVoiceTranscript(finalText) { reply ->
-                            val latest = viewModel.uiState.value
-                            val prefs = latest.preferences
-                            if (latest.isVoiceModeOpen && prefs.autoReadVoiceReplies) {
-                                viewModel.setPaperPlayback(null, -1)
-                                viewModel.setSpeakingMessageId(reply.id)
-                                viewModel.updateVoiceState(VoiceSessionState.Speaking(reply.text))
-                                val langTag = if (reply.isArabicReply) "ar-SA" else prefs.voiceLanguage.speechTag
-                                assistantRef.speak(
-                                    text = reply.text,
-                                    tagId = reply.id,
-                                    languageTag = langTag,
-                                    preset = prefs.voicePreset,
-                                    systemVoiceName = prefs.selectedSystemVoiceName
-                                )
-                            }
-                        }
+                        dispatchRealtimeVoiceTurn(finalText, assistantRef)
                     }
                 } else {
                     viewModel.applyDictationText(finalText, isFinal = true)
@@ -391,7 +565,36 @@ fun DuneChatScreen(
                     else -> voiceUnavailableText
                 }
                 if (state.isVoiceModeOpen) {
-                    viewModel.updateVoiceState(VoiceSessionState.Error(message))
+                    when (errorCode) {
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                            liveVoiceTurn.cancelAll()
+                            viewModel.updateVoiceState(VoiceSessionState.Error(message))
+                        }
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                            // Keep hands-free conversations open across quiet pauses.
+                            scheduleVoiceAutoResume(
+                                assistant = assistantRef,
+                                delayMs = 300L,
+                                isSilenceRetry = true
+                            )
+                        }
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                        SpeechRecognizer.ERROR_CLIENT,
+                        SpeechRecognizer.ERROR_AUDIO -> {
+                            // Silently recycle a fresh recognizer on transient Android speech errors.
+                            scheduleVoiceAutoResume(
+                                assistant = assistantRef,
+                                delayMs = 450L,
+                                isErrorRetry = true,
+                                errorFallbackMessage = message
+                            )
+                        }
+                        else -> {
+                            liveVoiceTurn.cancelAll()
+                            viewModel.updateVoiceState(VoiceSessionState.Error(message))
+                        }
+                    }
                 } else if (state.isDictatingInline) {
                     viewModel.setInlineDictating(false)
                     viewModel.showStatusBanner(message)
@@ -402,12 +605,23 @@ fun DuneChatScreen(
                 if (state.isDictatingInline) {
                     viewModel.setInlineDictating(false)
                 }
-                if (
-                    state.isVoiceModeOpen &&
-                    (state.voiceState is VoiceSessionState.Listening ||
-                        state.voiceState is VoiceSessionState.Processing)
-                ) {
-                    viewModel.updateVoiceState(VoiceSessionState.Idle)
+                if (state.isVoiceModeOpen && !state.isSettingsSheetOpen && liveVoiceTurn.activeTurnTag == null) {
+                    when (state.voiceState) {
+                        is VoiceSessionState.Listening -> {
+                            // Empty final result: keep listening smoothly instead of dropping dead.
+                            scheduleVoiceAutoResume(
+                                assistant = assistantRef,
+                                delayMs = 300L,
+                                isSilenceRetry = true
+                            )
+                        }
+                        is VoiceSessionState.Processing -> {
+                            if (!state.isGenerating) {
+                                viewModel.updateVoiceState(VoiceSessionState.Idle)
+                            }
+                        }
+                        else -> Unit
+                    }
                 }
             },
             onTtsFinished = { finishedId ->
@@ -435,9 +649,10 @@ fun DuneChatScreen(
                                     assistantRef.speak(
                                         text = nextText,
                                         tagId = "$PAPER_UTTERANCE_PREFIX$msgId:$nextIdx",
-                                        languageTag = if (isAr) "ar-SA" else prefs.voiceLanguage.speechTag,
+                                        languageTag = if (isAr) "ar-SA" else prefs.resolvedVoiceLanguage().speechTag,
                                         preset = prefs.voicePreset,
-                                        systemVoiceName = prefs.selectedSystemVoiceName
+                                        pace = prefs.voicePace,
+                                        systemVoiceName = ""
                                     )
                                     return@SpeechAssistant
                                 }
@@ -454,8 +669,22 @@ fun DuneChatScreen(
                 if (state.speakingMessageId == finishedId || finishedId == null) {
                     viewModel.setSpeakingMessageId(null)
                 }
-                if (state.isVoiceModeOpen && state.voiceState is VoiceSessionState.Speaking) {
-                    viewModel.updateVoiceState(VoiceSessionState.Idle)
+                val isCompletedVoiceTurn = finishedId != null && finishedId == liveVoiceTurn.activeTurnTag
+                if (isCompletedVoiceTurn) {
+                    liveVoiceTurn.activeTurnTag = null
+                    liveVoiceTurn.streamStarted = false
+                }
+                if (state.isVoiceModeOpen && (state.voiceState is VoiceSessionState.Speaking || isCompletedVoiceTurn)) {
+                    if (isCompletedVoiceTurn &&
+                        assistantRef.hasRecordAudioPermission() &&
+                        assistantRef.isRecognitionAvailable()
+                    ) {
+                        // Hands-free continuous conversation: brief echo-guard pause, wait for any
+                        // trailing reply cleanup, then reopen a fresh recognizer automatically.
+                        scheduleVoiceAutoResume(assistant = assistantRef, delayMs = 280L)
+                    } else if (state.voiceState is VoiceSessionState.Speaking) {
+                        viewModel.updateVoiceState(VoiceSessionState.Idle)
+                    }
                 }
             },
             onVoicesLoaded = viewModel::setAvailableSystemVoices
@@ -468,7 +697,10 @@ fun DuneChatScreen(
     }
 
     DisposableEffect(speechAssistant) {
-        onDispose { speechAssistant.release() }
+        onDispose {
+            liveVoiceTurn.cancelAll()
+            speechAssistant.release()
+        }
     }
 
     LaunchedEffect(uiState.statusBannerMessage) {
@@ -507,15 +739,15 @@ fun DuneChatScreen(
                 viewModel.showStatusBanner(voiceUnavailableText)
                 return@rememberLauncherForActivityResult
             }
-            val speechTag = viewModel.uiState.value.preferences.voiceLanguage.speechTag
+            val prefsSnapshot = viewModel.uiState.value.preferences
             when (action) {
                 PendingAudioAction.INLINE_DICTATION -> {
                     viewModel.setInlineDictating(true)
-                    speechAssistant.startListening(speechTag)
+                    speechAssistant.startListening(prefsSnapshot.resolvedDictationLanguage().speechTag)
                 }
                 PendingAudioAction.VOICE_OVERLAY -> {
                     viewModel.updateVoiceState(VoiceSessionState.Listening())
-                    speechAssistant.startListening(speechTag)
+                    speechAssistant.startListening(prefsSnapshot.resolvedVoiceLanguage().speechTag)
                 }
                 PendingAudioAction.NONE -> Unit
             }
@@ -618,7 +850,7 @@ fun DuneChatScreen(
     val workspaceConsentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        viewModel.onWorkspaceAuthorizationResult(result.data)
+        viewModel.onWorkspaceAuthorizationResult(result.data, result.resultCode)
     }
 
     LaunchedEffect(uiState.pendingConsentId, uiState.pendingConsentIntentSender) {
@@ -687,22 +919,52 @@ fun DuneChatScreen(
     fun openExternalUrl(url: String) {
         val clean = url.trim()
         if (clean.isEmpty()) return
-        val action = if (clean.startsWith("tel:", ignoreCase = true)) {
+        val ar = viewModel.uiState.value.preferences.language == AppLanguage.ARABIC
+        val lower = clean.lowercase(java.util.Locale.ROOT)
+        if (lower.startsWith("https://") || lower.startsWith("http://")) {
+            val upgraded = if (lower.startsWith("http://")) "https://" + clean.substring(7) else clean
+            val check = com.example.data.AiBrowserSecurityGuard.validateNavigationUrl(upgraded)
+            if (check is com.example.data.UrlGuardDecision.Block) {
+                scope.launch {
+                    snackbarHostState.showSnackbar(check.reason)
+                }
+                return
+            }
+        }
+        if (lower.startsWith("javascript:") || lower.startsWith("data:") ||
+            lower.startsWith("file:") || lower.startsWith("content:") || lower.startsWith("intent:")
+        ) {
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    if (ar) "تم حظر رابط غير آمن" else "Blocked unsafe link"
+                )
+            }
+            return
+        }
+        val targetUri = if (lower.startsWith("http://")) {
+            Uri.parse("https://" + clean.substring(7))
+        } else {
+            Uri.parse(clean)
+        }
+        val action = if (lower.startsWith("tel:")) {
             Intent.ACTION_DIAL
         } else {
             Intent.ACTION_VIEW
         }
-        val intent = Intent(action, Uri.parse(clean)).apply {
+        val intent = Intent(action, targetUri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(intent) }.onFailure {
-            val ar = viewModel.uiState.value.preferences.language == AppLanguage.ARABIC
             scope.launch {
                 snackbarHostState.showSnackbar(
                     if (ar) "لا يوجد متصفح لفتح الرابط" else "No app available to open link"
                 )
             }
         }
+    }
+
+    BackHandler(enabled = uiState.isConnectorsPopoverOpen) {
+        viewModel.dismissConnectorsPopover()
     }
 
     BackHandler(enabled = isDrawerOpen) {
@@ -793,9 +1055,10 @@ fun DuneChatScreen(
         speechAssistant.speak(
             text = paragraphText,
             tagId = "$PAPER_UTTERANCE_PREFIX$messageId:$targetIdx",
-            languageTag = if (isAr) "ar-SA" else prefs.voiceLanguage.speechTag,
+            languageTag = if (isAr) "ar-SA" else prefs.resolvedVoiceLanguage().speechTag,
             preset = prefs.voicePreset,
-            systemVoiceName = prefs.selectedSystemVoiceName
+            pace = prefs.voicePace,
+            systemVoiceName = ""
         )
     }
 
@@ -819,9 +1082,10 @@ fun DuneChatScreen(
             speechAssistant.speak(
                 text = message.text,
                 tagId = message.id,
-                languageTag = if (message.isArabicReply) "ar-SA" else prefs.voiceLanguage.speechTag,
+                languageTag = if (message.isArabicReply) "ar-SA" else prefs.resolvedVoiceLanguage().speechTag,
                 preset = prefs.voicePreset,
-                systemVoiceName = prefs.selectedSystemVoiceName
+                pace = prefs.voicePace,
+                systemVoiceName = ""
             )
         }
     }
@@ -835,10 +1099,12 @@ fun DuneChatScreen(
             viewModel.showStatusBanner(voiceUnavailableText)
             return
         }
-        if (hasMicPermission) {
+        if (speechAssistant.hasRecordAudioPermission()) {
+            hasMicPermission = true
             viewModel.setInlineDictating(true)
-            speechAssistant.startListening(viewModel.uiState.value.preferences.voiceLanguage.speechTag)
+            speechAssistant.startListening(viewModel.uiState.value.preferences.resolvedDictationLanguage().speechTag)
         } else {
+            hasMicPermission = false
             pendingAudioAction = PendingAudioAction.INLINE_DICTATION
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -848,24 +1114,7 @@ fun DuneChatScreen(
         val cleaned = promptText.trim()
         if (cleaned.isEmpty()) return
         speechAssistant.cancelListening()
-        viewModel.updateVoiceState(VoiceSessionState.Idle)
-        viewModel.sendVoiceTranscript(cleaned) { reply ->
-            val latest = viewModel.uiState.value
-            val prefs = latest.preferences
-            if (latest.isVoiceModeOpen && prefs.autoReadVoiceReplies) {
-                viewModel.setPaperPlayback(null, -1)
-                viewModel.setSpeakingMessageId(reply.id)
-                viewModel.updateVoiceState(VoiceSessionState.Speaking(reply.text))
-                val langTag = if (reply.isArabicReply) "ar-SA" else prefs.voiceLanguage.speechTag
-                speechAssistant.speak(
-                    text = reply.text,
-                    tagId = reply.id,
-                    languageTag = langTag,
-                    preset = prefs.voicePreset,
-                    systemVoiceName = prefs.selectedSystemVoiceName
-                )
-            }
-        }
+        dispatchRealtimeVoiceTurn(cleaned, speechAssistant)
     }
 
     fun handleOpenVoiceMode() {
@@ -878,9 +1127,13 @@ fun DuneChatScreen(
         isDrawerOpen = false
         viewModel.dismissSettingsSheet()
         viewModel.openVoiceMode()
-        if (hasMicPermission && isRecognitionAvailable) {
+        liveVoiceTurn.cancelAll()
+        liveVoiceTurn.resetRetries()
+        val micGrantedNow = speechAssistant.hasRecordAudioPermission()
+        hasMicPermission = micGrantedNow
+        if (micGrantedNow && isRecognitionAvailable) {
             viewModel.updateVoiceState(VoiceSessionState.Listening())
-            speechAssistant.startListening(viewModel.uiState.value.preferences.voiceLanguage.speechTag)
+            speechAssistant.startListening(viewModel.uiState.value.preferences.resolvedVoiceLanguage().speechTag)
         }
     }
 
@@ -1163,13 +1416,33 @@ fun DuneChatScreen(
                                             },
                                             onExploreKnowledgeQuery = { q ->
                                                 viewModel.sendStarterPrompt(q)
+                                            },
+                                            onDraftEmailReply = { email ->
+                                                val prompt = buildString {
+                                                    append("Draft a concise, professional reply to the email from ${email.from} with subject \"${email.subject}\".")
+                                                    if (isArabicUi) append(" Reply in Arabic.")
+                                                }
+                                                viewModel.sendStarterPrompt(prompt)
+                                            },
+                                            onEditUserMessage = { userMsg ->
+                                                if (!uiState.isGenerating) {
+                                                    editingUserMessage = userMsg
+                                                }
                                             }
                                         )
-                                        if (message.isFailed && message.id == uiState.activeMessages.lastOrNull()?.id) {
+                                        if (message.role == ChatRole.ASSISTANT &&
+                                            message.isFailed &&
+                                            message.id == uiState.activeMessages.lastOrNull()?.id
+                                        ) {
                                             TextButton(
                                                 onClick = {
-                                                    val prompt = uiState.activeMessages
-                                                        .lastOrNull { it.role == ChatRole.USER }?.text.orEmpty()
+                                                    val targetIdx = uiState.activeMessages.indexOfFirst { it.id == message.id }
+                                                    val prompt = if (targetIdx > 0) {
+                                                        uiState.activeMessages.subList(0, targetIdx)
+                                                            .lastOrNull { it.role == ChatRole.USER }?.text.orEmpty()
+                                                    } else {
+                                                        uiState.activeMessages.lastOrNull { it.role == ChatRole.USER }?.text.orEmpty()
+                                                    }
                                                     dispatchThroughSecurityGateway(prompt) {
                                                         viewModel.retryMessage(message.id)
                                                     }
@@ -1178,13 +1451,33 @@ fun DuneChatScreen(
                                                 modifier = Modifier.testTag("message_retry")
                                             ) {
                                                 Text(
-                                                    text = if (isArabicUi) "إعادة المحاولة" else "Retry",
+                                                    text = stringResource(R.string.retry_label),
                                                     color = colors.headingInk
                                                 )
                                             }
                                         }
                                     }
                                     if (uiState.isGenerating && uiState.streamingMessageId == null) {
+                                        item(key = "generation_wait_hint") {
+                                            GenerationWaitHint(isArabic = isArabicUi)
+                                        }
+                                    }
+                                    if (uiState.isGenerating && uiState.browserActivity != null) {
+                                        item(key = "browser_activity_indicator") {
+                                            com.example.browser.ui.BrowserActivityIndicator(
+                                                activity = uiState.browserActivity!!,
+                                                isArabic = isArabicUi,
+                                                onCancel = viewModel::stopGenerating
+                                            )
+                                        }
+                                    } else if (uiState.isGenerating && uiState.liveProgress != null && uiState.streamingMessageId == null) {
+                                        item(key = "live_thinking_progress") {
+                                            com.example.ui.components.LiveThinkingProgressCard(
+                                                progress = uiState.liveProgress!!,
+                                                isArabic = isArabicUi
+                                            )
+                                        }
+                                    } else if (uiState.isGenerating && uiState.streamingMessageId == null) {
                                         item(key = "typing_indicator") {
                                             AssistantTypingRow()
                                         }
@@ -1204,11 +1497,10 @@ fun DuneChatScreen(
                             .height(topOverlayHeightDp + 44.dp)
                             .background(
                                 Brush.verticalGradient(
-                                    0.00f to colors.background.copy(alpha = 0.78f * topSmokeStrength),
-                                    0.28f to colors.background.copy(alpha = 0.62f * topSmokeStrength),
-                                    0.54f to colors.background.copy(alpha = 0.38f * topSmokeStrength),
-                                    0.76f to colors.background.copy(alpha = 0.16f * topSmokeStrength),
-                                    0.90f to colors.background.copy(alpha = 0.05f * topSmokeStrength),
+                                    0.00f to colors.background.copy(alpha = 0.98f * topSmokeStrength),
+                                    0.42f to colors.background.copy(alpha = 0.92f * topSmokeStrength),
+                                    0.70f to colors.background.copy(alpha = 0.62f * topSmokeStrength),
+                                    0.88f to colors.background.copy(alpha = 0.24f * topSmokeStrength),
                                     1.00f to Color.Transparent
                                 )
                             )
@@ -1261,7 +1553,11 @@ fun DuneChatScreen(
                             isDrawerOpen = true
                         }
                     )
-                    if (!isOnline) {
+                    AnimatedVisibility(
+                        visible = showOfflineBanner,
+                        enter = fadeIn(tween(180)) + expandVertically(),
+                        exit = fadeOut(tween(220)) + shrinkVertically()
+                    ) {
                         OfflineBanner(isArabic = isArabicUi)
                     }
                 }
@@ -1276,11 +1572,10 @@ fun DuneChatScreen(
                             .background(
                                 Brush.verticalGradient(
                                     0.00f to Color.Transparent,
-                                    0.18f to colors.background.copy(alpha = 0.06f * bottomSmokeStrength),
-                                    0.40f to colors.background.copy(alpha = 0.22f * bottomSmokeStrength),
-                                    0.64f to colors.background.copy(alpha = 0.48f * bottomSmokeStrength),
-                                    0.86f to colors.background.copy(alpha = 0.72f * bottomSmokeStrength),
-                                    1.00f to colors.background.copy(alpha = 0.84f * bottomSmokeStrength)
+                                    0.22f to colors.background.copy(alpha = 0.24f * bottomSmokeStrength),
+                                    0.48f to colors.background.copy(alpha = 0.68f * bottomSmokeStrength),
+                                    0.74f to colors.background.copy(alpha = 0.92f * bottomSmokeStrength),
+                                    1.00f to colors.background.copy(alpha = 0.98f * bottomSmokeStrength)
                                 )
                             )
                     )
@@ -1344,7 +1639,7 @@ fun DuneChatScreen(
                         },
                         onManageConnectors = {
                             focusManager.clearFocus()
-                            viewModel.openConnectorsHub(null)
+                            viewModel.openConnectorsPopover()
                         },
                         onToggleThinking = viewModel::toggleThinking,
                         onSendClick = {
@@ -1365,7 +1660,7 @@ fun DuneChatScreen(
         }
 
         // FULL-SCREEN SLIDE-OVER SIDE MENU (slides in from the menu icon's edge)
-        val slideDir = if (isRtl) -1 else 1
+        val slideDir = 1
         AnimatedVisibility(
             visible = isDrawerOpen,
             enter = slideInHorizontally(
@@ -1524,10 +1819,14 @@ fun DuneChatScreen(
                 onOpenVoiceMode = ::handleOpenVoiceMode,
                 onThemeModeChanged = viewModel::setThemeMode,
                 onLanguageChanged = viewModel::setLanguage,
+                onVoiceLanguageAutoChanged = viewModel::setVoiceLanguageAuto,
                 onVoiceLanguageChanged = viewModel::setVoiceLanguage,
+                onVoicePaceChanged = viewModel::setVoicePace,
+                onDictationLanguageAutoChanged = viewModel::setDictationLanguageAuto,
+                onDictationLanguageChanged = viewModel::setDictationLanguage,
                 onVoicePresetChanged = viewModel::setVoicePreset,
                 onSystemVoiceChanged = viewModel::setSystemVoiceName,
-                onTestVoice = { lang, preset, sysVoice ->
+                onTestVoice = { lang, preset, pace ->
                     val sample = when (lang) {
                         AppLanguage.ARABIC -> "مرحباً، هذا اختبار لصوت المحادثة في تطبيق دون."
                         AppLanguage.JAPANESE -> "こんにちは。Duneの音声テストです。"
@@ -1542,7 +1841,8 @@ fun DuneChatScreen(
                     speechAssistant.testVoice(
                         languageTag = lang.speechTag,
                         preset = preset,
-                        systemVoiceName = sysVoice,
+                        pace = pace,
+                        systemVoiceName = "",
                         sampleText = sample
                     )
                 },
@@ -1654,7 +1954,7 @@ fun DuneChatScreen(
                 voiceState = uiState.voiceState,
                 hasMicPermission = hasMicPermission,
                 isRecognitionAvailable = isRecognitionAvailable,
-                voiceLanguage = uiState.preferences.voiceLanguage,
+                voiceLanguage = uiState.preferences.resolvedVoiceLanguage(),
                 isPrivateVoice = uiState.preferences.dontShareVoiceConversations,
                 onRequestPermission = {
                     pendingAudioAction = PendingAudioAction.VOICE_OVERLAY
@@ -1665,20 +1965,45 @@ fun DuneChatScreen(
                     if (currentVoice is VoiceSessionState.Listening) {
                         viewModel.updateVoiceState(VoiceSessionState.Processing(currentVoice.partialText))
                         speechAssistant.stopListening()
-                    } else if (currentVoice !is VoiceSessionState.Processing) {
+                    } else {
+                        liveVoiceTurn.cancelAll()
+                        liveVoiceTurn.resetRetries()
+                        if (viewModel.uiState.value.isGenerating) {
+                            viewModel.stopGenerating()
+                        }
+                        speechAssistant.stopSpeaking(notifyListener = false)
+                        viewModel.setSpeakingMessageId(null)
                         viewModel.updateVoiceState(VoiceSessionState.Listening())
-                        speechAssistant.startListening(uiState.preferences.voiceLanguage.speechTag)
+                        speechAssistant.startListening(uiState.preferences.resolvedVoiceLanguage().speechTag)
                     }
                 },
                 onSendPartial = ::submitVoiceOverlayPrompt,
                 onSubmitTypedFallback = ::submitVoiceOverlayPrompt,
                 onStopSpeaking = {
-                    speechAssistant.stopSpeaking()
+                    // Instant barge-in: cancel generation & audio queue, then listen immediately.
+                    liveVoiceTurn.cancelAll()
+                    liveVoiceTurn.resetRetries()
+                    viewModel.stopGenerating()
+                    speechAssistant.stopSpeaking(notifyListener = false)
+                    viewModel.setSpeakingMessageId(null)
+                    if (speechAssistant.hasRecordAudioPermission() && isRecognitionAvailable) {
+                        viewModel.updateVoiceState(VoiceSessionState.Listening())
+                        speechAssistant.startListening(uiState.preferences.resolvedVoiceLanguage().speechTag)
+                    } else {
+                        viewModel.updateVoiceState(VoiceSessionState.Idle)
+                    }
+                },
+                onOpenSettings = {
+                    liveVoiceTurn.cancelAll()
+                    speechAssistant.cancelListening()
+                    speechAssistant.stopSpeaking(notifyListener = false)
                     viewModel.updateVoiceState(VoiceSessionState.Idle)
+                    viewModel.openSettingsSheet()
                 },
                 onDismiss = {
+                    liveVoiceTurn.cancelAll()
                     speechAssistant.cancelListening()
-                    speechAssistant.stopSpeaking()
+                    speechAssistant.stopSpeaking(notifyListener = false)
                     viewModel.closeVoiceMode()
                 }
             )
@@ -1724,6 +2049,22 @@ fun DuneChatScreen(
             )
         }
 
+        // Minimal searchable Connectors bottom sheet (one-click connect + "+ Add connectors")
+        if (uiState.isConnectorsPopoverOpen) {
+            OnScreenConnectorsSheet(
+                activeConnectorIds = uiState.activeConnectorIds,
+                isGoogleWorkspaceAuthorized = uiState.isGoogleWorkspaceAuthorized,
+                isGoogleTaskAuthorized = uiState.aiTaskState.isGoogleTaskAuthorized,
+                onConnectOneClick = viewModel::connectOneClickConnector,
+                onDisconnectOneClick = viewModel::disconnectOneClickConnector,
+                onAddConnectors = {
+                    viewModel.dismissConnectorsPopover()
+                    viewModel.openConnectorsHub(null)
+                },
+                onDismiss = viewModel::dismissConnectorsPopover
+            )
+        }
+
         // Full-screen External Connectors Hub (GitHub, Firebase Firestore, Live Maps, Google Workspace)
         AnimatedVisibility(
             visible = uiState.isConnectorsHubOpen,
@@ -1757,6 +2098,7 @@ fun DuneChatScreen(
                 onRefreshGitHubRepos = viewModel::refreshGitHubRepos,
                 onSelectGitHubRepo = viewModel::selectGitHubRepo,
                 onCreateGitHubRepo = viewModel::createGitHubRepo,
+                onOpenGitHubTargetPicker = { viewModel.openGitHubTargetPicker() },
                 onConnectFirebase = viewModel::connectFirebase,
                 onDisconnectFirebase = viewModel::disconnectFirebase,
                 onLoadFirebaseDocs = viewModel::loadFirebaseDocuments,
@@ -1774,6 +2116,206 @@ fun DuneChatScreen(
                 },
                 onOpenExternalUrl = ::openExternalUrl
             )
+        }
+
+        // Smart GitHub Target Picker (New vs Existing repo + safe branch selector)
+        AnimatedVisibility(
+            visible = uiState.connectorsState.isGitHubTargetPickerOpen,
+            enter = slideInHorizontally(
+                initialOffsetX = { it * slideDir },
+                animationSpec = tween(240)
+            ) + fadeIn(tween(180)),
+            exit = slideOutHorizontally(
+                targetOffsetX = { it * slideDir },
+                animationSpec = tween(200)
+            ) + fadeOut(tween(150)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            com.example.ui.components.GitHubTargetPickerSheet(
+                state = uiState.connectorsState,
+                isArabic = isArabicUi,
+                onLoadBranches = viewModel::loadGitHubBranches,
+                onConfirmExisting = viewModel::confirmGitHubTargetExisting,
+                onConfirmNew = viewModel::confirmGitHubTargetNew,
+                onDismiss = viewModel::dismissGitHubTargetPicker
+            )
+        }
+
+        // In-chat GitHub PAT Connect Dialog (shown automatically when user asks to connect GitHub)
+        AnimatedVisibility(
+            visible = uiState.connectorsState.isGitHubPatSheetOpen,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            com.example.ui.components.GitHubPatConnectDialog(
+                state = uiState.connectorsState,
+                isArabic = isArabicUi,
+                onConnect = viewModel::connectGitHub,
+                onDismiss = viewModel::dismissGitHubPatSheet
+            )
+        }
+
+        // Full-screen minimal Artifacts browser (categories list -> real AI-created items)
+        AnimatedVisibility(
+            visible = uiState.isArtifactsSheetOpen,
+            enter = slideInHorizontally(
+                initialOffsetX = { it * slideDir },
+                animationSpec = tween(240)
+            ) + fadeIn(tween(180)),
+            exit = slideOutHorizontally(
+                targetOffsetX = { it * slideDir },
+                animationSpec = tween(190)
+            ) + fadeOut(tween(150))
+        ) {
+            val artifactsByCategory = remember(
+                uiState.sessions,
+                uiState.ghostMessages,
+                uiState.aiTaskState.recentRuns,
+                uiState.connectorsState.customConnectors,
+                uiState.aiTaskState.connectedWebsites
+            ) {
+                collectArtifactsByCategory(
+                    sessions = uiState.sessions,
+                    ghostMessages = uiState.ghostMessages,
+                    taskRuns = uiState.aiTaskState.recentRuns,
+                    customConnectors = uiState.connectorsState.customConnectors,
+                    websites = uiState.aiTaskState.connectedWebsites
+                )
+            }
+            ProvideAppLocale(uiState.preferences.language) {
+                ArtifactsBrowserScreen(
+                    selectedCategory = uiState.selectedArtifact,
+                    artifactsByCategory = artifactsByCategory,
+                    isArabic = isArabicUi,
+                    onSelectCategory = viewModel::selectArtifact,
+                    onOpenArtifact = { item ->
+                        when (val action = item.action) {
+                            is ArtifactItemAction.OpenDevProject -> {
+                                viewModel.dismissArtifactsSheet()
+                                isDrawerOpen = false
+                                action.sessionId?.let { viewModel.selectSession(it) }
+                                viewModel.openDevIde(action.messageId)
+                            }
+                            is ArtifactItemAction.OpenPaper -> {
+                                viewModel.dismissArtifactsSheet()
+                                isDrawerOpen = false
+                                action.sessionId?.let { viewModel.selectSession(it) }
+                                viewModel.openPaperReader(action.messageId)
+                            }
+                            is ArtifactItemAction.OpenImage -> {
+                                viewModel.openGeneratedImagePreview(action.preview)
+                            }
+                            is ArtifactItemAction.OpenMessage -> {
+                                viewModel.dismissArtifactsSheet()
+                                isDrawerOpen = false
+                                action.sessionId?.let { viewModel.selectSession(it) }
+                            }
+                            ArtifactItemAction.OpenConnectors -> {
+                                viewModel.dismissArtifactsSheet()
+                                viewModel.openConnectorsHub(null)
+                            }
+                            ArtifactItemAction.OpenAiTasks -> {
+                                viewModel.dismissArtifactsSheet()
+                                viewModel.openAiTaskSheet()
+                            }
+                        }
+                    },
+                    onStartPrompt = { prompt ->
+                        viewModel.dismissArtifactsSheet()
+                        isDrawerOpen = false
+                        viewModel.startNewChat(ghost = false)
+                        viewModel.sendStarterPrompt(prompt)
+                    },
+                    onClose = viewModel::dismissArtifactsSheet
+                )
+            }
+        }
+    }
+
+    // Minimal modal editor for editing and resending a previously sent user message
+    editingUserMessage?.let { targetMsg ->
+        var draftText by remember(targetMsg.id) { mutableStateOf(targetMsg.text) }
+        val fonts = DuneTheme.fonts
+        val isArDraft = isArabicUi || isDominantlyArabic(draftText)
+        val draftDir = if (isArDraft) LayoutDirection.Rtl else LayoutDirection.Ltr
+        Dialog(
+            onDismissRequest = { editingUserMessage = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            CompositionLocalProvider(LocalLayoutDirection provides draftDir) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    color = colors.inputBg,
+                    tonalElevation = 0.dp
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.edit_message_title),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = if (isArabicUi) fonts.arabic else fonts.latin,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = colors.headingInk
+                        )
+                        androidx.compose.material3.OutlinedTextField(
+                            value = draftText,
+                            onValueChange = { draftText = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("edit_message_input"),
+                            minLines = 2,
+                            maxLines = 8,
+                            shape = RoundedCornerShape(16.dp),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                fontFamily = if (isArDraft) fonts.arabic else fonts.latin,
+                                textDirection = TextDirection.Content,
+                                color = colors.primaryInk
+                            )
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = { editingUserMessage = null },
+                                modifier = Modifier.testTag("edit_message_cancel_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.edit_message_cancel),
+                                    color = colors.muted
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            androidx.compose.material3.Button(
+                                onClick = {
+                                    val updated = draftText.trim()
+                                    if (updated.isNotEmpty() || targetMsg.allImageUris.isNotEmpty() || targetMsg.attachedFiles.isNotEmpty()) {
+                                        editingUserMessage = null
+                                        dispatchThroughSecurityGateway(updated) {
+                                            viewModel.editAndResendUserMessage(targetMsg.id, updated)
+                                        }
+                                    }
+                                },
+                                enabled = draftText.trim().isNotEmpty() || targetMsg.allImageUris.isNotEmpty() || targetMsg.attachedFiles.isNotEmpty(),
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("edit_message_save_send_button")
+                            ) {
+                                Text(text = stringResource(R.string.edit_message_save_send))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1857,30 +2399,7 @@ fun DuneChatScreen(
         }
     }
 
-    // Artifacts Bottom Sheet (Automation, 3D Design, Library, Framework, Projects, Connectors, Mergers)
-    if (uiState.isArtifactsSheetOpen) {
-        val sheetSoft = rememberSoftPremiumTokens()
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = viewModel::dismissArtifactsSheet,
-            sheetState = sheetState,
-            containerColor = sheetSoft.sheetBg,
-            contentColor = sheetSoft.inkPrimary,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-        ) {
-            ProvideAppLocale(uiState.preferences.language) {
-                ArtifactsSheetContent(
-                    selectedCategory = uiState.selectedArtifact,
-                    onSelectCategory = viewModel::selectArtifact,
-                    onStartPrompt = { prompt ->
-                        isDrawerOpen = false
-                        viewModel.startNewChat(ghost = false)
-                        viewModel.sendStarterPrompt(prompt)
-                    }
-                )
-            }
-        }
-    }
+
 
     // Full-screen attached image viewer dialog
     val previewUri = uiState.previewImageUri
@@ -2040,12 +2559,13 @@ private fun DuneTopBar(
     val fonts = DuneTheme.fonts
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val iconHaloAlpha by animateFloatAsState(
-        targetValue = if (hasContentBehind) (if (colors.isDark) 0.42f else 0.56f) else 0f,
+        targetValue = if (hasContentBehind) (if (colors.isDark) 0.82f else 0.92f) else 0f,
         animationSpec = tween(220),
         label = "top_icon_smoke_halo"
     )
     val iconHaloBg = colors.background.copy(alpha = iconHaloAlpha)
 
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2107,18 +2627,6 @@ private fun DuneTopBar(
                         onClick = onConnectorsPillClick
                     )
                 }
-
-                if (isConnectorsPopoverOpen) {
-                    InConversationConnectorsPopup(
-                        activeConnectorIds = activeConnectorIds,
-                        isGoogleWorkspaceAuthorized = isGoogleWorkspaceAuthorized,
-                        onConnectGoogleWorkspace = onConnectGoogleWorkspace,
-                        onToggleConnector = onToggleConnector,
-                        onToggleAll = onToggleAllConnectors,
-                        onManageConnectors = onManageConnectors,
-                        onDismiss = onDismissConnectorsPopover
-                    )
-                }
             }
         }
 
@@ -2174,6 +2682,7 @@ private fun DuneTopBar(
                 )
             }
         }
+    }
     }
 }
 
@@ -2280,4 +2789,28 @@ private fun DuneEmptyHero(
             }
         }
     }
+}
+
+/** Elapsed time and reassurance while no answer text is visible yet. */
+@Composable
+private fun GenerationWaitHint(isArabic: Boolean) {
+    var seconds by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        val start = android.os.SystemClock.elapsedRealtime()
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            seconds = ((android.os.SystemClock.elapsedRealtime() - start) / 1000).toInt()
+        }
+    }
+    if (seconds < 4) return
+    val label = when {
+        seconds < 20 -> if (isArabic) "يعمل على الإجابة" else "Working on your answer"
+        else -> if (isArabic) "الإجابة طويلة وما زال يعمل عليها" else "Long answer, still working"
+    }
+    Text(
+        text = "$label · $seconds ${if (isArabic) "ث" else "s"}",
+        fontSize = 12.sp,
+        color = DuneTheme.colors.headingInk.copy(alpha = 0.65f),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+    )
 }

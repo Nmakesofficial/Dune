@@ -68,6 +68,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.DevAgentProject
+import com.example.model.LiveFileAction
+import com.example.model.LiveThinkingProgress
 import com.example.model.DevFileItem
 import com.example.ui.theme.MomentumGreen
 import com.example.ui.theme.DuneTheme
@@ -841,3 +843,179 @@ fun OpenIdeInlineLine(
         }
     }
 }
+
+/**
+ * Compact live step-by-step progress card shown while Thinking Mode, Agent Mode, or ZIP reading
+ * is active. Displays a pulsing dot, the current thinking/file action, optional file badges
+ * (Read / Unzip / Create / Modify / ZIP), and expands smoothly on tap. Collapses into the
+ * standard [CollapsibleThinkingBar] once the response finishes.
+ */
+@Composable
+fun LiveThinkingProgressCard(
+    progress: LiveThinkingProgress,
+    isArabic: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val soft = rememberSoftPremiumTokens()
+    val colors = DuneTheme.colors
+    val fonts = DuneTheme.fonts
+    val headlineIsAr = isDominantlyArabic(progress.headline) ||
+        (isArabic && progress.headline.none { it in 'A'..'Z' || it in 'a'..'z' })
+    val uiFont = if (headlineIsAr) fonts.arabic else fonts.latin
+    val dir = if (headlineIsAr) LayoutDirection.Rtl else LayoutDirection.Ltr
+    val textDir = if (headlineIsAr) TextDirection.Rtl else TextDirection.Ltr
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    val transition = rememberInfiniteTransition(label = "live_thinking_pulse")
+    val pulseAlpha by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(620, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "live_thinking_dot"
+    )
+
+    CompositionLocalProvider(LocalLayoutDirection provides dir) {
+        Column(
+            modifier = modifier
+                .minimumInteractiveComponentSize()
+                .fillMaxWidth()
+                .softPremiumSurface(
+                    tokens = soft,
+                    cornerRadius = 16.dp,
+                    backgroundColor = soft.cardSurface,
+                    elevation = if (soft.isDark) 0.dp else 3.dp
+                )
+                .clickable(role = Role.Button) { expanded = !expanded }
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag("live_thinking_progress_card"),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            (if (progress.isAgentMode) MomentumGreen else colors.accentSand)
+                                .copy(alpha = pulseAlpha)
+                        )
+                )
+                Text(
+                    text = progress.headline,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = uiFont,
+                        fontSize = 12.6.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.sp,
+                        textDirection = textDir
+                    ),
+                    color = soft.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (progress.steps.size > 1) {
+                    SoftPremiumPill(
+                        text = "${progress.steps.size}",
+                        fontFamily = fonts.mono,
+                        fontSize = 10.5.sp,
+                        horizontalPadding = 7.dp,
+                        verticalPadding = 2.dp,
+                        textDirection = TextDirection.Ltr
+                    )
+                }
+                DisclosureTriangleIcon(
+                    tint = soft.inkSecondary,
+                    expanded = expanded,
+                    modifier = Modifier.size(9.dp)
+                )
+            }
+
+            if (progress.recentFiles.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    progress.recentFiles.takeLast(5).forEach { fileActivity ->
+                        val isCurrent = progress.activeFile?.path == fileActivity.path &&
+                            progress.activeFile.action == fileActivity.action
+                        val actionLabel = when (fileActivity.action) {
+                            LiveFileAction.READ -> if (isArabic) "قراءة" else "Read"
+                            LiveFileAction.UNZIP -> if (isArabic) "فك" else "Unzip"
+                            LiveFileAction.CREATE -> if (isArabic) "إنشاء" else "Create"
+                            LiveFileAction.MODIFY -> if (isArabic) "تعديل" else "Modify"
+                            LiveFileAction.ZIP -> if (isArabic) "ضغط" else "ZIP"
+                        }
+                        val shortName = fileActivity.path.substringAfterLast('/')
+                        val pillText = "$actionLabel · $shortName"
+                        SoftPremiumPill(
+                            text = pillText,
+                            fontFamily = fonts.mono,
+                            selected = isCurrent,
+                            fontSize = 10.5.sp,
+                            horizontalPadding = 8.dp,
+                            verticalPadding = 3.dp,
+                            textDirection = TextDirection.Ltr
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = expanded && progress.steps.isNotEmpty(),
+                enter = fadeIn(tween(180)) + expandVertically(),
+                exit = fadeOut(tween(140)) + shrinkVertically()
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SoftPremiumDivider()
+                    Spacer(modifier = Modifier.height(1.dp))
+                    progress.steps.forEachIndexed { idx, step ->
+                        val stepIsAr = isDominantlyArabic(step)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Text(
+                                text = String.format(java.util.Locale.US, "%02d", idx + 1),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = fonts.mono,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    textDirection = TextDirection.Ltr
+                                ),
+                                color = soft.inkSecondary.copy(alpha = 0.7f),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = step,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = if (stepIsAr) fonts.arabic else fonts.latin,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    textDirection = if (stepIsAr) TextDirection.Rtl else TextDirection.Ltr
+                                ),
+                                color = if (idx == progress.steps.lastIndex) soft.inkPrimary else soft.inkSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

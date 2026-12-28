@@ -3,10 +3,12 @@ package com.example.data
 import android.util.Base64
 import com.example.model.DevFileItem
 import com.example.model.FirebaseDocItem
+import com.example.model.GitHubBranchSummary
 import com.example.model.GitHubRepoSummary
 import com.example.model.MapsPlaceResult
 import com.example.security.AppLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -106,12 +108,18 @@ data class GitHubPushOutcome(
     val repoFullName: String,
     val repoUrl: String,
     val pushedCount: Int,
-    val branch: String
+    val branch: String,
+    val commitSha: String = "",
+    val compareUrl: String = "",
+    val createdBranch: Boolean = false,
+    val usedAtomicCommit: Boolean = false
 )
 
 /**
  * Real HTTPS REST client for GitHub API (api.github.com).
- * Supports verifying tokens, listing repositories, creating repositories, and pushing project files.
+ * Supports verifying tokens, listing repositories & branches, creating repositories & feature
+ * branches, and pushing project files safely via atomic Git Data API commits (with conflict
+ * retry and empty-repo fallback).
  */
 class GitHubConnectorService {
 
@@ -244,72 +252,540 @@ class GitHubConnectorService {
         }
     }
 
+    suspend fun listBranches(
+        token: String,
+        owner: String,
+        repo: String
+    ): ConnectorResult<List<GitHubBranchSummary>> = withContext(Dispatchers.IO) {
+        val clean = token.trim()
+        if (clean.isBlank()) return@withContext ConnectorResult.Error("GitHub is not connected.")
+        if (!SAFE_SEGMENT_REGEX.matches(owner) || !SAFE_SEGMENT_REGEX.matches(repo)) {
+            return@withContext ConnectorResult.Error("Invalid repository owner or name.")
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            conn = openHttps("$API_BASE/repos/$owner/$repo/branches?per_page=100", "GET")
+            applyAuthHeaders(conn, clean)
+            val code = conn.responseCode
+            val body = readHttpBody(conn)
+            if (code !in 200..299) {
+                return@withContext ConnectorResult.Error(
+                    GitHubBranchPolicy.friendlyGitHubError(
+                        code,
+                        sanitizeErrorMessage(body, "Failed to list branches (HTTP $code)."),
+                        "read branches"
+                    ),
+                    code
+                )
+            }
+            val arr = JSONArray(body)
+            val out = ArrayList<GitHubBranchSummary>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val name = o.optString("name").trim()
+                if (name.isBlank()) continue
+                out.add(
+                    GitHubBranchSummary(
+                        name = name,
+                        sha = o.optJSONObject("commit")?.optString("sha").orEmpty(),
+                        isProtected = o.optBoolean("protected", false)
+                    )
+                )
+            }
+            ConnectorResult.Success(out)
+        } catch (e: Exception) {
+            AppLog.w(TAG, "listBranches error: ${e.javaClass.simpleName}")
+            ConnectorResult.Error("Unable to load branches for $owner/$repo.")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    suspend fun createBranch(
+        token: String,
+        owner: String,
+        repo: String,
+        newBranch: String,
+        baseBranch: String = "main"
+    ): ConnectorResult<GitHubBranchSummary> = withContext(Dispatchers.IO) {
+        val clean = token.trim()
+        if (clean.isBlank()) return@withContext ConnectorResult.Error("GitHub is not connected.")
+        if (!SAFE_SEGMENT_REGEX.matches(owner) || !SAFE_SEGMENT_REGEX.matches(repo)) {
+            return@withContext ConnectorResult.Error("Invalid repository owner or name.")
+        }
+        val safeBranch = GitHubBranchPolicy.sanitizeBranchName(newBranch)
+        val safeBase = GitHubBranchPolicy.sanitizeBranchName(baseBranch, "main")
+        val baseSha = getBranchHeadShaWithRetry(clean, owner, repo, safeBase)
+            ?: return@withContext ConnectorResult.Error(
+                "Could not read base branch '$safeBase'. Make sure the repository is initialized.",
+                409
+            )
+        var conn: HttpURLConnection? = null
+        try {
+            conn = openHttps("$API_BASE/repos/$owner/$repo/git/refs", "POST")
+            applyAuthHeaders(conn, clean)
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            conn.doOutput = true
+            val payload = JSONObject()
+                .put("ref", "refs/heads/$safeBranch")
+                .put("sha", baseSha)
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = readHttpBody(conn)
+            if (code in 200..299) {
+                val createdSha = JSONObject(body).optJSONObject("object")?.optString("sha").orEmpty().ifBlank { baseSha }
+                return@withContext ConnectorResult.Success(GitHubBranchSummary(name = safeBranch, sha = createdSha))
+            }
+            if (code == 422) {
+                // Branch may already exist; return its current HEAD safely.
+                val existingSha = getBranchHeadSha(clean, owner, repo, safeBranch)
+                if (!existingSha.isNullOrBlank()) {
+                    return@withContext ConnectorResult.Success(GitHubBranchSummary(name = safeBranch, sha = existingSha))
+                }
+            }
+            ConnectorResult.Error(
+                GitHubBranchPolicy.friendlyGitHubError(
+                    code,
+                    sanitizeErrorMessage(body, "Failed creating branch '$safeBranch' (HTTP $code)."),
+                    "create branches"
+                ),
+                code
+            )
+        } catch (e: Exception) {
+            AppLog.w(TAG, "createBranch error: ${e.javaClass.simpleName}")
+            ConnectorResult.Error("Could not create branch '$safeBranch'.")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     suspend fun pushFiles(
         token: String,
         owner: String,
         repo: String,
         branch: String,
         files: List<DevFileItem>,
-        commitMessage: String = "Add files generated with Dune"
+        commitMessage: String = "Add files generated with Dune",
+        defaultBranch: String = "main",
+        allowMainBranch: Boolean = false
     ): ConnectorResult<GitHubPushOutcome> = withContext(Dispatchers.IO) {
+        val clean = token.trim()
+        if (clean.isBlank()) return@withContext ConnectorResult.Error("GitHub is not connected.")
         if (!SAFE_SEGMENT_REGEX.matches(owner) || !SAFE_SEGMENT_REGEX.matches(repo)) {
             return@withContext ConnectorResult.Error("Invalid repository owner or name.")
         }
-        val cleanBranch = branch.trim().ifBlank { "main" }
-        val encodedBranch = URLEncoder.encode(cleanBranch, "UTF-8")
-        var pushed = 0
-        try {
-            for (file in files) {
-                val safePath = sanitizeRepoPath(file.path) ?: continue
-                val existingSha = fetchFileSha(token.trim(), owner, repo, safePath, encodedBranch)
-                val encodedPath = safePath.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8") }
-                var conn: HttpURLConnection? = null
-                try {
-                    conn = openHttps("$API_BASE/repos/$owner/$repo/contents/$encodedPath", "PUT")
-                    applyAuthHeaders(conn, token.trim())
-                    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    conn.doOutput = true
-                    val encodedContent = Base64.encodeToString(
-                        file.content.toByteArray(Charsets.UTF_8),
-                        Base64.NO_WRAP
-                    )
-                    val payload = JSONObject()
-                        .put("message", commitMessage.take(120))
-                        .put("content", encodedContent)
-                        .put("branch", cleanBranch)
-                    if (!existingSha.isNullOrBlank()) {
-                        payload.put("sha", existingSha)
+        val validFiles = files.mapNotNull { item ->
+            sanitizeRepoPath(item.path)?.let { safe -> safe to item.content }
+        }.distinctBy { it.first }
+        if (validFiles.isEmpty()) {
+            return@withContext ConnectorResult.Error("No valid project files to push.")
+        }
+
+        val safeDefault = GitHubBranchPolicy.sanitizeBranchName(defaultBranch, "main")
+        // Hard service-level guardrail: never write directly to main/master/default unless explicitly requested.
+        val requestedBranch = GitHubBranchPolicy.sanitizeBranchName(branch, "dune/changes")
+        val targetBranch = if (!allowMainBranch && GitHubBranchPolicy.isProtectedMainBranch(requestedBranch, safeDefault)) {
+            GitHubBranchPolicy.chooseTargetBranch(
+                projectName = repo,
+                defaultBranch = safeDefault,
+                allowMainBranch = false,
+                reuseExistingPreferred = true
+            )
+        } else {
+            requestedBranch
+        }
+        val safeMessage = commitMessage.trim().ifBlank { "Update files with Dune" }.take(140)
+
+        var createdBranch = false
+        var branchSha = getBranchHeadSha(clean, owner, repo, targetBranch)
+
+        // If the target feature branch doesn't exist yet, branch cleanly off defaultBranch.
+        if (branchSha == null && !targetBranch.equals(safeDefault, ignoreCase = true)) {
+            val baseSha = getBranchHeadShaWithRetry(clean, owner, repo, safeDefault)
+            if (baseSha != null) {
+                when (val createRes = createBranch(clean, owner, repo, targetBranch, safeDefault)) {
+                    is ConnectorResult.Success -> {
+                        branchSha = createRes.data.sha
+                        createdBranch = true
                     }
-                    conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-                    val code = conn.responseCode
-                    val body = readHttpBody(conn)
-                    if (code !in 200..299) {
-                        return@withContext ConnectorResult.Error(
-                            sanitizeErrorMessage(body, "Failed pushing $safePath (HTTP $code)."),
-                            code
-                        )
-                    }
-                    pushed++
-                } finally {
-                    conn?.disconnect()
+                    is ConnectorResult.Error -> return@withContext createRes
                 }
             }
-            if (pushed == 0) {
-                return@withContext ConnectorResult.Error("No valid project files to push.")
+        }
+
+        // Primary path: atomic single-commit push via Git Data API with automatic conflict retry.
+        if (branchSha != null) {
+            when (val atomicRes = pushAtomicCommit(clean, owner, repo, targetBranch, validFiles, safeMessage, branchSha)) {
+                is ConnectorResult.Success -> {
+                    return@withContext ConnectorResult.Success(
+                        GitHubPushOutcome(
+                            repoFullName = "$owner/$repo",
+                            repoUrl = "https://github.com/$owner/$repo/tree/${encodeBranchPath(targetBranch)}",
+                            pushedCount = validFiles.size,
+                            branch = targetBranch,
+                            commitSha = atomicRes.data,
+                            compareUrl = GitHubBranchPolicy.buildCompareUrl(owner, repo, safeDefault, targetBranch),
+                            createdBranch = createdBranch,
+                            usedAtomicCommit = true
+                        )
+                    )
+                }
+                is ConnectorResult.Error -> {
+                    // Only fall back to Contents API when the repo is genuinely empty (409 "empty")
+                    // or Git Data API is disallowed; otherwise surface the clear conflict/permission error.
+                    val isEmptyRepo = atomicRes.code == 409 &&
+                        atomicRes.message.contains("empty", ignoreCase = true)
+                    if (!isEmptyRepo) {
+                        return@withContext atomicRes
+                    }
+                }
+            }
+        }
+
+        // Fallback path for brand-new empty repositories (initializes the repo cleanly via Contents API).
+        var pushed = 0
+        val effectiveBranch = if (branchSha == null && targetBranch != safeDefault) {
+            // GitHub cannot target a non-existent branch in an empty repo until the first commit exists.
+            safeDefault
+        } else {
+            targetBranch
+        }
+        try {
+            for ((safePath, content) in validFiles) {
+                val pushFileRes = putFileWithConflictRetry(clean, owner, repo, effectiveBranch, safePath, content, safeMessage)
+                if (pushFileRes is ConnectorResult.Error) return@withContext pushFileRes
+                pushed++
+            }
+            // If we had to bootstrap an empty repo on defaultBranch and user didn't want main, create their branch now.
+            var finalBranch = effectiveBranch
+            if (effectiveBranch.equals(safeDefault, ignoreCase = true) &&
+                !targetBranch.equals(safeDefault, ignoreCase = true) &&
+                !allowMainBranch
+            ) {
+                if (createBranch(clean, owner, repo, targetBranch, safeDefault) is ConnectorResult.Success) {
+                    finalBranch = targetBranch
+                    createdBranch = true
+                }
             }
             ConnectorResult.Success(
                 GitHubPushOutcome(
                     repoFullName = "$owner/$repo",
-                    repoUrl = "https://github.com/$owner/$repo",
+                    repoUrl = "https://github.com/$owner/$repo/tree/${encodeBranchPath(finalBranch)}",
                     pushedCount = pushed,
-                    branch = cleanBranch
+                    branch = finalBranch,
+                    compareUrl = GitHubBranchPolicy.buildCompareUrl(owner, repo, safeDefault, finalBranch),
+                    createdBranch = createdBranch,
+                    usedAtomicCommit = false
                 )
             )
         } catch (e: Exception) {
-            AppLog.w(TAG, "pushFiles error: ${e.javaClass.simpleName}")
+            AppLog.w(TAG, "pushFiles fallback error: ${e.javaClass.simpleName}")
             ConnectorResult.Error("Could not push files to GitHub.")
         }
     }
+
+    private suspend fun pushAtomicCommit(
+        token: String,
+        owner: String,
+        repo: String,
+        branch: String,
+        files: List<Pair<String, String>>,
+        commitMessage: String,
+        initialHeadSha: String
+    ): ConnectorResult<String> {
+        var currentHeadSha = initialHeadSha
+        // Pre-create blobs once (content-addressed, safe to reuse across conflict retries).
+        val blobShas = ArrayList<Pair<String, String>>(files.size)
+        for ((path, content) in files) {
+            when (val blobRes = createBlob(token, owner, repo, content)) {
+                is ConnectorResult.Success -> blobShas.add(path to blobRes.data)
+                is ConnectorResult.Error -> return blobRes
+            }
+        }
+
+        // Up to 3 attempts in case the remote branch moves concurrently (non-fast-forward conflict).
+        repeat(3) { attempt ->
+            val baseTreeSha = getCommitTreeSha(token, owner, repo, currentHeadSha)
+                ?: return ConnectorResult.Error("Could not read base commit tree for branch '$branch'.", 409)
+            val newTreeSha = when (val treeRes = createTree(token, owner, repo, baseTreeSha, blobShas)) {
+                is ConnectorResult.Success -> treeRes.data
+                is ConnectorResult.Error -> return treeRes
+            }
+            val newCommitSha = when (val commitRes = createCommit(token, owner, repo, commitMessage, newTreeSha, currentHeadSha)) {
+                is ConnectorResult.Success -> commitRes.data
+                is ConnectorResult.Error -> return commitRes
+            }
+            when (val refRes = updateBranchRef(token, owner, repo, branch, newCommitSha)) {
+                is ConnectorResult.Success -> return ConnectorResult.Success(newCommitSha)
+                is ConnectorResult.Error -> {
+                    if ((refRes.code == 409 || refRes.code == 422) && attempt < 2) {
+                        delay(250L * (attempt + 1))
+                        val latest = getBranchHeadSha(token, owner, repo, branch)
+                        if (!latest.isNullOrBlank() && latest != currentHeadSha) {
+                            currentHeadSha = latest
+                            return@repeat
+                        }
+                    }
+                    return refRes
+                }
+            }
+        }
+        return ConnectorResult.Error(
+            GitHubBranchPolicy.friendlyGitHubError(409, "Branch moved repeatedly while pushing.", "update branch"),
+            409
+        )
+    }
+
+    private suspend fun getBranchHeadShaWithRetry(
+        token: String,
+        owner: String,
+        repo: String,
+        branch: String
+    ): String? {
+        repeat(3) { attempt ->
+            val sha = getBranchHeadSha(token, owner, repo, branch)
+            if (!sha.isNullOrBlank()) return sha
+            if (attempt < 2) delay(450L * (attempt + 1))
+        }
+        return null
+    }
+
+    private fun getBranchHeadSha(token: String, owner: String, repo: String, branch: String): String? {
+        val refPath = encodeBranchPath(branch)
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = openHttps("$API_BASE/repos/$owner/$repo/git/ref/heads/$refPath", "GET")
+            applyAuthHeaders(conn, token)
+            if (conn.responseCode in 200..299) {
+                JSONObject(readHttpBody(conn)).optJSONObject("object")?.optString("sha")?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun getCommitTreeSha(token: String, owner: String, repo: String, commitSha: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = openHttps("$API_BASE/repos/$owner/$repo/git/commits/$commitSha", "GET")
+            applyAuthHeaders(conn, token)
+            if (conn.responseCode in 200..299) {
+                JSONObject(readHttpBody(conn)).optJSONObject("tree")?.optString("sha")?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun createBlob(token: String, owner: String, repo: String, content: String): ConnectorResult<String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = openHttps("$API_BASE/repos/$owner/$repo/git/blobs", "POST")
+            applyAuthHeaders(conn, token)
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            conn.doOutput = true
+            val encoded = Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            val payload = JSONObject()
+                .put("content", encoded)
+                .put("encoding", "base64")
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = readHttpBody(conn)
+            if (code !in 200..299) {
+                return ConnectorResult.Error(
+                    GitHubBranchPolicy.friendlyGitHubError(code, sanitizeErrorMessage(body, "Failed creating blob."), "write files"),
+                    code
+                )
+            }
+            val sha = JSONObject(body).optString("sha")
+            if (sha.isBlank()) ConnectorResult.Error("GitHub returned empty blob SHA.", 500)
+            else ConnectorResult.Success(sha)
+        } catch (e: Exception) {
+            AppLog.w(TAG, "createBlob error: ${e.javaClass.simpleName}")
+            ConnectorResult.Error("Could not upload file blob to GitHub.")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun createTree(
+        token: String,
+        owner: String,
+        repo: String,
+        baseTreeSha: String,
+        blobs: List<Pair<String, String>>
+    ): ConnectorResult<String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = openHttps("$API_BASE/repos/$owner/$repo/git/trees", "POST")
+            applyAuthHeaders(conn, token)
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            conn.doOutput = true
+            val entries = JSONArray()
+            blobs.forEach { (path, sha) ->
+                entries.put(
+                    JSONObject()
+                        .put("path", path)
+                        .put("mode", "100644")
+                        .put("type", "blob")
+                        .put("sha", sha)
+                )
+            }
+            val payload = JSONObject()
+                .put("base_tree", baseTreeSha)
+                .put("tree", entries)
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = readHttpBody(conn)
+            if (code !in 200..299) {
+                return ConnectorResult.Error(
+                    GitHubBranchPolicy.friendlyGitHubError(code, sanitizeErrorMessage(body, "Failed creating commit tree."), "write files"),
+                    code
+                )
+            }
+            val sha = JSONObject(body).optString("sha")
+            if (sha.isBlank()) ConnectorResult.Error("GitHub returned empty tree SHA.", 500)
+            else ConnectorResult.Success(sha)
+        } catch (e: Exception) {
+            AppLog.w(TAG, "createTree error: ${e.javaClass.simpleName}")
+            ConnectorResult.Error("Could not assemble commit tree on GitHub.")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun createCommit(
+        token: String,
+        owner: String,
+        repo: String,
+        message: String,
+        treeSha: String,
+        parentCommitSha: String
+    ): ConnectorResult<String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = openHttps("$API_BASE/repos/$owner/$repo/git/commits", "POST")
+            applyAuthHeaders(conn, token)
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            conn.doOutput = true
+            val payload = JSONObject()
+                .put("message", message)
+                .put("tree", treeSha)
+                .put("parents", JSONArray().put(parentCommitSha))
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = readHttpBody(conn)
+            if (code !in 200..299) {
+                return ConnectorResult.Error(
+                    GitHubBranchPolicy.friendlyGitHubError(code, sanitizeErrorMessage(body, "Failed creating commit."), "create commits"),
+                    code
+                )
+            }
+            val sha = JSONObject(body).optString("sha")
+            if (sha.isBlank()) ConnectorResult.Error("GitHub returned empty commit SHA.", 500)
+            else ConnectorResult.Success(sha)
+        } catch (e: Exception) {
+            AppLog.w(TAG, "createCommit error: ${e.javaClass.simpleName}")
+            ConnectorResult.Error("Could not create commit on GitHub.")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun updateBranchRef(
+        token: String,
+        owner: String,
+        repo: String,
+        branch: String,
+        commitSha: String
+    ): ConnectorResult<Unit> {
+        val refPath = encodeBranchPath(branch)
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = openHttps("$API_BASE/repos/$owner/$repo/git/refs/heads/$refPath", "PATCH")
+            applyAuthHeaders(conn, token)
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            conn.doOutput = true
+            val payload = JSONObject()
+                .put("sha", commitSha)
+                .put("force", false)
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = readHttpBody(conn)
+            if (code !in 200..299) {
+                return ConnectorResult.Error(
+                    GitHubBranchPolicy.friendlyGitHubError(code, sanitizeErrorMessage(body, "Failed updating branch '$branch'."), "push to '$branch'"),
+                    code
+                )
+            }
+            ConnectorResult.Success(Unit)
+        } catch (e: Exception) {
+            AppLog.w(TAG, "updateBranchRef error: ${e.javaClass.simpleName}")
+            ConnectorResult.Error("Could not update branch '$branch' on GitHub.")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private suspend fun putFileWithConflictRetry(
+        token: String,
+        owner: String,
+        repo: String,
+        branch: String,
+        safePath: String,
+        content: String,
+        commitMessage: String
+    ): ConnectorResult<Unit> {
+        val encodedBranch = URLEncoder.encode(branch, "UTF-8")
+        val encodedPath = safePath.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8") }
+        val encodedContent = Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+
+        repeat(2) { attempt ->
+            val existingSha = fetchFileSha(token, owner, repo, safePath, encodedBranch)
+            var conn: HttpURLConnection? = null
+            try {
+                conn = openHttps("$API_BASE/repos/$owner/$repo/contents/$encodedPath", "PUT")
+                applyAuthHeaders(conn, token)
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                conn.doOutput = true
+                val payload = JSONObject()
+                    .put("message", commitMessage.take(120))
+                    .put("content", encodedContent)
+                    .put("branch", branch)
+                if (!existingSha.isNullOrBlank()) {
+                    payload.put("sha", existingSha)
+                }
+                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val body = readHttpBody(conn)
+                if (code in 200..299) {
+                    return ConnectorResult.Success(Unit)
+                }
+                if (code == 409 && attempt == 0) {
+                    delay(200L)
+                    return@repeat
+                }
+                return ConnectorResult.Error(
+                    GitHubBranchPolicy.friendlyGitHubError(code, sanitizeErrorMessage(body, "Failed pushing $safePath (HTTP $code)."), "write files"),
+                    code
+                )
+            } finally {
+                conn?.disconnect()
+            }
+        }
+        return ConnectorResult.Error("Conflict while pushing $safePath. Please retry.", 409)
+    }
+
+    private fun encodeBranchPath(branch: String): String =
+        branch.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8") }
 
     private fun fetchFileSha(token: String, owner: String, repo: String, path: String, encodedBranch: String): String? {
         val encodedPath = path.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8") }

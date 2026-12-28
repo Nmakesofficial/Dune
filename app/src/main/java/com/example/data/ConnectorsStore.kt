@@ -16,6 +16,8 @@ import java.security.MessageDigest
 data class SavedConnectorMetadata(
     val gitHubUsername: String = "",
     val selectedGitHubRepo: String = "",
+    val selectedGitHubBranch: String = "",
+    val hasChosenGitHubTarget: Boolean = false,
     val firebaseProjectId: String = "",
     val firebaseCollection: String = "items",
     val mapsLastQuery: String = "",
@@ -82,6 +84,9 @@ class ConnectorsStore(context: Context) {
             SavedConnectorMetadata(
                 gitHubUsername = o.optString("gitHubUsername").trim(),
                 selectedGitHubRepo = o.optString("selectedGitHubRepo").trim(),
+                selectedGitHubBranch = o.optString("selectedGitHubBranch").trim(),
+                hasChosenGitHubTarget = o.optBoolean("hasChosenGitHubTarget", false) ||
+                    o.optString("selectedGitHubRepo").trim().isNotBlank(),
                 firebaseProjectId = o.optString("firebaseProjectId").trim(),
                 firebaseCollection = o.optString("firebaseCollection").trim().ifBlank { "items" },
                 mapsLastQuery = o.optString("mapsLastQuery").trim(),
@@ -124,6 +129,8 @@ class ConnectorsStore(context: Context) {
             val o = JSONObject()
                 .put("gitHubUsername", meta.gitHubUsername)
                 .put("selectedGitHubRepo", meta.selectedGitHubRepo)
+                .put("selectedGitHubBranch", meta.selectedGitHubBranch)
+                .put("hasChosenGitHubTarget", meta.hasChosenGitHubTarget)
                 .put("firebaseProjectId", meta.firebaseProjectId)
                 .put("firebaseCollection", meta.firebaseCollection.ifBlank { "items" })
                 .put("mapsLastQuery", meta.mapsLastQuery)

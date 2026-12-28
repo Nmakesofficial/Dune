@@ -1,5 +1,7 @@
 package com.example.data
 
+import com.google.firebase.Firebase
+import com.google.firebase.app
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -55,18 +57,22 @@ data class ColabExecutionResult(
 /**
  * Real Model Context Protocol (MCP) JSON-RPC 2.0 client for Google Colab's hosted MCP server
  * (`https://colaboratory.googleapis.com/mcp`). Supports Streamable HTTP (`application/json` and
- * `text/event-stream`), `Mcp-Session-Id` negotiation, dynamic tool schema inspection, runtime
- * lifecycle management, and cloud Python/AI code execution.
+ * `text/event-stream`), `Mcp-Session-Id` negotiation, `x-goog-user-project` quota routing,
+ * dynamic tool schema inspection, runtime lifecycle management, and cloud Python/AI execution.
  */
 class ColabMcpClient(
     private val endpointUrl: String = DEFAULT_MCP_ENDPOINT,
-    private val allowInsecureLoopbackForTest: Boolean = false
+    private val allowInsecureLoopbackForTest: Boolean = false,
+    private val quotaProjectIdProvider: () -> String? = ::resolveDefaultQuotaProjectId
 ) {
     companion object {
         const val DEFAULT_MCP_ENDPOINT = "https://colaboratory.googleapis.com/mcp"
         private const val PROTOCOL_VERSION = "2024-11-05"
-        private const val CONNECT_TIMEOUT_MS = 15_000
-        private const val READ_TIMEOUT_MS = 90_000
+        private const val CONNECT_TIMEOUT_MS = 12_000
+        private const val READ_TIMEOUT_MS = 40_000
+
+        internal fun resolveDefaultQuotaProjectId(): String? =
+            runCatching { Firebase.app.options.projectId?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
     }
 
     private val requestIdGen = AtomicLong(1L)
@@ -74,6 +80,9 @@ class ColabMcpClient(
 
     @Volatile
     private var mcpSessionId: String? = null
+
+    @Volatile
+    private var isInitialized: Boolean = false
 
     @Volatile
     private var initializedTokenHash: Int? = null
@@ -88,6 +97,7 @@ class ColabMcpClient(
     suspend fun resetSession() {
         sessionMutex.withLock {
             mcpSessionId = null
+            isInitialized = false
             initializedTokenHash = null
             cachedTools = emptyMap()
         }
@@ -189,6 +199,7 @@ class ColabMcpClient(
         preferredRuntimeId: String? = null
     ): ColabExecutionResult {
         require(code.isNotBlank()) { "Python code cannot be blank." }
+        require(code.length <= 64_000) { "Python code exceeds the 64,000 character limit." }
         val started = System.currentTimeMillis()
         ensureInitialized(accessToken)
         val tools = cachedTools.ifEmpty { fetchToolsInternal(accessToken) }
@@ -197,7 +208,20 @@ class ColabMcpClient(
             if (it.contains("GPU") || it.contains("T4")) "T4" else "CPU"
         }
 
-        val existingRuntimes = runCatching { listRuntimes(accessToken) }.getOrDefault(emptyList())
+        val existingRuntimes = if ("list_runtimes" in tools || tools.isEmpty()) {
+            try {
+                listRuntimes(accessToken)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: GoogleWorkspaceHttpException) {
+                if (e.status == 401 || e.status == 403 || e.status == 429) throw e
+                emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
         var activeRuntime = existingRuntimes.firstOrNull { rt ->
             val idMatches = preferredRuntimeId != null && rt.id == preferredRuntimeId
             val accelMatches = rt.accelerator.contains(targetAccel, ignoreCase = true) ||
@@ -222,7 +246,16 @@ class ColabMcpClient(
                     else -> put("runtime_id", activeRuntime.id)
                 }
             }
-            val sessionRes = runCatching { callTool(accessToken, "create_session", sessionArgs) }.getOrNull()
+            val sessionRes = try {
+                callTool(accessToken, "create_session", sessionArgs)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: GoogleWorkspaceHttpException) {
+                if (e.status == 401 || e.status == 403 || e.status == 429) throw e
+                null
+            } catch (_: Exception) {
+                null
+            }
             sessionId = sessionRes?.let { extractSessionId(it) }
         }
 
@@ -284,10 +317,10 @@ class ColabMcpClient(
 
     private suspend fun ensureInitialized(accessToken: String) {
         val tokenHash = accessToken.hashCode()
-        if (mcpSessionId != null && initializedTokenHash == tokenHash) return
+        if (isInitialized && initializedTokenHash == tokenHash) return
 
         sessionMutex.withLock {
-            if (mcpSessionId != null && initializedTokenHash == tokenHash) return
+            if (isInitialized && initializedTokenHash == tokenHash) return
             val initParams = JSONObject().apply {
                 put("protocolVersion", PROTOCOL_VERSION)
                 put("capabilities", JSONObject())
@@ -306,6 +339,7 @@ class ColabMcpClient(
                 isNotification = false
             )
             initializedTokenHash = tokenHash
+            isInitialized = true
             runCatching {
                 sendRpcRequest(
                     accessToken = accessToken,
@@ -314,7 +348,15 @@ class ColabMcpClient(
                     isNotification = true
                 )
             }
-            runCatching { fetchToolsInternal(accessToken) }
+            runCatching {
+                val resp = sendRpcRequest(
+                    accessToken = accessToken,
+                    method = "tools/list",
+                    params = JSONObject(),
+                    isNotification = false
+                )
+                parseAndCacheTools(resp)
+            }
         }
     }
 
@@ -324,6 +366,10 @@ class ColabMcpClient(
             method = "tools/list",
             params = JSONObject()
         )
+        return parseAndCacheTools(resp)
+    }
+
+    private fun parseAndCacheTools(resp: JSONObject): Map<String, ColabMcpToolSpec> {
         val arr = resp.optJSONObject("result")?.optJSONArray("tools") ?: return emptyMap()
         val parsed = linkedMapOf<String, ColabMcpToolSpec>()
         for (i in 0 until arr.length()) {
@@ -378,6 +424,7 @@ class ColabMcpClient(
             put("params", params)
         }.toString().toByteArray(Charsets.UTF_8)
 
+        val quotaProject = quotaProjectIdProvider()?.trim()?.takeIf { it.isNotEmpty() }
         val conn = (URL(endpointUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = CONNECT_TIMEOUT_MS
@@ -387,6 +434,9 @@ class ColabMcpClient(
             setRequestProperty("Authorization", "Bearer $accessToken")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("Accept", "application/json, text/event-stream")
+            if (quotaProject != null) {
+                setRequestProperty("x-goog-user-project", quotaProject)
+            }
             mcpSessionId?.takeIf { it.isNotBlank() }?.let { sid ->
                 setRequestProperty("Mcp-Session-Id", sid)
             }
@@ -408,11 +458,24 @@ class ColabMcpClient(
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
             val rawBody = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
 
-            if (status == 404 || status == 410) {
+            if ((status == 404 || status == 410) && !mcpSessionId.isNullOrBlank()) {
                 throw McpSessionExpiredException("Colab MCP session expired ($status).")
             }
             if (status !in 200..299) {
-                throw IOException("Colab MCP HTTP $status: ${rawBody.take(240)}")
+                val parsedMsg = runCatching {
+                    val json = JSONObject(rawBody)
+                    json.optJSONObject("error")?.optString("message")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: json.optString("message").takeIf { it.isNotBlank() }
+                }.getOrNull()
+                val detail = parsedMsg ?: rawBody.take(240).ifBlank { "HTTP $status" }
+                val message = when (status) {
+                    401 -> "Colab MCP authorization expired (401). Please reconnect Colab MCP. $detail"
+                    403 -> "Colab MCP access denied (403). Enable the Colaboratory API and OAuth scope in Google Cloud Console. $detail"
+                    404 -> "Colab MCP endpoint not found (404). Make sure Google Colab MCP / Colaboratory API is enabled for your account. $detail"
+                    else -> "Colab MCP HTTP $status: $detail"
+                }
+                throw GoogleWorkspaceHttpException(status, message.trim())
             }
             if (isNotification || rawBody.isBlank()) {
                 return@withContext JSONObject()

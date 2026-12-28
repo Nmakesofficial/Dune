@@ -17,6 +17,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
@@ -35,8 +36,13 @@ import kotlinx.coroutines.withContext
  * Never uses anonymous auth. Email/password flows live in [EmailAuthController].
  */
 class FirebaseParentAuthProvider : ParentAuthProvider {
+    private fun authOrNull(): FirebaseAuth? {
+        if (runCatching { FirebaseApp.getInstance() }.isFailure) return null
+        return runCatching { Firebase.auth }.getOrNull()
+    }
+
     override fun currentUser(): AuthenticatedUserInfo? {
-        val u = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return null
+        val u = authOrNull()?.let { runCatching { it.currentUser }.getOrNull() } ?: return null
         val email = u.email?.trim().orEmpty()
         return AuthenticatedUserInfo(
             uid = u.uid,
@@ -48,7 +54,7 @@ class FirebaseParentAuthProvider : ParentAuthProvider {
     }
 
     override fun observeAuthUser(): Flow<AuthenticatedUserInfo?> = callbackFlow {
-        val auth = runCatching { Firebase.auth }.getOrNull()
+        val auth = authOrNull()
         if (auth == null) {
             trySend(null)
             close()

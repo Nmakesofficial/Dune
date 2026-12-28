@@ -46,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,8 +96,8 @@ import com.example.ui.theme.isDominantlyArabic
  * - Collapsed (idle & empty): minimal single-row pill (mode-aware placeholder + delicate outline mic,
  *   plus a tiny removable badge whenever a mode like Science, Paper, Agent, or Create image is active).
  * - Expanded (focused, typing, attaching, or dictating): reveals paperclip attach, the **More**
- *   composer controls button (`•••` opening [ComposerControlsPopup] with Photos & videos | Files cards,
- *   Agent mode, Use connectors, Deep research, Create image, and More >), toggleable `Thinking`
+ *   composer controls button (`•••` opening [ComposerControlsBottomSheet] with Photos & videos | Files tiles,
+ *   Connectors, Agent mode, Create image, and AI task), toggleable `Thinking`
  *   pill, and crisp arrow Send button.
  *
  * Keyboard Return/Enter ALWAYS inserts a newline (`ImeAction.Default`, `singleLine = false`);
@@ -213,12 +214,12 @@ fun DuneInputBar(
             }
         }
 
-        // Smoked translucent floating composer pill — reveals conversation softly underneath when scrolling
+        // High-opacity floating composer pill — keeps typed text crisp over scrolled messages
         val composerAlpha by animateFloatAsState(
             targetValue = when {
-                hasContentBehind && isFocused -> if (colors.isDark) 0.78f else 0.84f
-                hasContentBehind -> if (colors.isDark) 0.66f else 0.74f
-                else -> if (colors.isDark) 0.92f else 0.94f
+                hasContentBehind && isFocused -> if (colors.isDark) 0.96f else 0.98f
+                hasContentBehind -> if (colors.isDark) 0.93f else 0.96f
+                else -> if (colors.isDark) 0.96f else 0.98f
             },
             animationSpec = tween(220),
             label = "composer_smoke_alpha"
@@ -260,12 +261,15 @@ fun DuneInputBar(
                 )
                 .testTag("composer_container")
         ) {
-            // TOP ROW: textarea + compact active-mode badge (when collapsed & tool active) + outline mic
+            val appLayoutDir = LocalLayoutDirection.current
+            // TOP ROW: textarea + compact active-mode badge + outline mic (pinned right in both LTR & RTL)
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = if (isExpanded) Alignment.Top else Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                CompositionLocalProvider(LocalLayoutDirection provides appLayoutDir) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -320,6 +324,7 @@ fun DuneInputBar(
                         ),
                         keyboardActions = KeyboardActions.Default
                     )
+                }
                 }
 
                 // Collapsed subtle badge so user sees when Paper, Agent, or Create image is active
@@ -455,6 +460,7 @@ fun DuneInputBar(
                     }
                 }
             }
+            }
 
             // EXPANDED TIER: clean divider-free mode strip + bottom toolbar
             AnimatedVisibility(
@@ -527,6 +533,7 @@ fun DuneInputBar(
                         }
                     }
 
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -536,24 +543,7 @@ fun DuneInputBar(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(0.dp)
                         ) {
-                            val attachCd = stringResource(R.string.cd_attach_menu)
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .minimumInteractiveComponentSize()
-                                    .clip(CircleShape)
-                                    .clickable(role = Role.Button) { isMoreMenuOpen = !isMoreMenuOpen }
-                                    .semantics { contentDescription = attachCd }
-                                    .testTag("attach_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                PaperclipAttachIcon(
-                                    tint = colors.iconTint,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            // Composer controls -> now "More" (`•••`) button anchored to floating controls menu
+                            // Composer controls -> "More" (`•••`) button anchored to floating controls menu
                             val moreCd = stringResource(R.string.cd_composer_more)
                             val moreBg by animateColorAsState(
                                 targetValue = if (isMoreMenuOpen) {
@@ -605,21 +595,17 @@ fun DuneInputBar(
                                 }
 
                                 if (isMoreMenuOpen) {
-                                    ComposerControlsPopup(
+                                    ComposerControlsBottomSheet(
                                         isAgentModeEnabled = isAgentModeEnabled,
                                         isCreateImageMode = isCreateImageMode,
                                         activeConnectorIds = activeConnectorIds,
-                                        isGoogleWorkspaceAuthorized = isGoogleWorkspaceAuthorized,
-                                        onConnectGoogleWorkspace = onConnectGoogleWorkspace,
                                         onDismiss = { isMoreMenuOpen = false },
                                         onPickPhotosAndVideos = onPickPhotosAndVideos,
                                         onPickFiles = onPickFiles,
                                         onToggleAgentMode = onToggleAgentMode,
                                         onToggleCreateImage = onToggleCreateImage,
-                                        onToggleConnector = onToggleConnector,
-                                        onToggleAllConnectors = onToggleAllConnectors,
-                                        onOpenAiTask = onOpenAiTask,
-                                        onManageConnectors = onManageConnectors
+                                        onManageConnectors = onManageConnectors,
+                                        onOpenAiTask = onOpenAiTask
                                     )
                                 }
                             }
@@ -747,6 +733,7 @@ fun DuneInputBar(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

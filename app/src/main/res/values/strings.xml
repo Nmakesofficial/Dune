@@ -210,6 +210,24 @@
     <string name="connectors_manage_cta">Manage</string>
     <string name="workspace_oauth_connected">Google Workspace connected</string>
     <string name="workspace_oauth_connect">Connect Google</string>
+    <string name="connectors_sheet_title">Connect your tools\nin Dune</string>
+    <string name="connectors_sheet_subtitle">Dune can search, draft, and pull context from your apps without leaving chat.</string>
+    <string name="connectors_action_connect">Connect</string>
+    <string name="connectors_action_connected">Connected</string>
+    <string name="connectors_action_enable">Enable</string>
+    <string name="connectors_action_disconnect">Disconnect</string>
+    <string name="connectors_add_more_cta">Add connectors</string>
+    <string name="connectors_search_hint">Search connectors</string>
+    <string name="connectors_search_empty">No connectors match \"%1$s\"</string>
+    <string name="connectors_sheets_name">Google Sheets</string>
+    <string name="cd_close_connectors">Close connectors</string>
+    <string name="cd_edit_message">Edit message</string>
+    <string name="edit_message_title">Edit message</string>
+    <string name="edit_message_cancel">Cancel</string>
+    <string name="edit_message_save_send">Save &amp; resend</string>
+    <string name="retry_label">Retry</string>
+    <string name="message_interrupted_note">Response interrupted. Tap Retry to continue or try again.</string>
+    <string name="message_stopped_note">Generation stopped.</string>
 
     <!-- Login & Sign Up Screen -->
     <string name="login_signup_welcome">Create account</string>
@@ -266,4 +284,6 @@
     <string name="login_card_connectors_sub">GitHub • Firebase • Maps</string>
     <string name="login_card_think_title">Deep thinking</string>
     <string name="login_card_think_sub">Clear steps • EN &amp; AR</string>
+    <string name="browser_cancel_research_cd">Cancel browsing</string>
+    <string name="browser_sources_header">Sources (%1$d)</string>
 </resources>

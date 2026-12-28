@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -144,6 +145,7 @@ fun ConnectorsHubSheet(
     onRefreshGitHubRepos: () -> Unit,
     onSelectGitHubRepo: (fullName: String) -> Unit,
     onCreateGitHubRepo: (name: String, description: String, isPrivate: Boolean) -> Unit,
+    onOpenGitHubTargetPicker: () -> Unit = {},
     onConnectFirebase: (projectId: String, tokenOrKey: String, isApiKey: Boolean, collection: String) -> Unit,
     onDisconnectFirebase: () -> Unit,
     onLoadFirebaseDocs: (projectId: String, collection: String) -> Unit,
@@ -166,6 +168,8 @@ fun ConnectorsHubSheet(
         }
     }
     var route by rememberSaveable { mutableStateOf(initialRoute) }
+    var isSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var previousCustomCount by remember { mutableIntStateOf(state.customConnectors.size) }
 
     LaunchedEffect(state.customConnectors.size) {
@@ -199,14 +203,17 @@ fun ConnectorsHubSheet(
         ConnectorsRoute.FIREBASE -> "Firebase"
         ConnectorsRoute.MAPS -> if (isArabic) "الخرائط" else "Maps"
         ConnectorsRoute.WORKSPACE -> "Google Workspace"
-        ConnectorsRoute.ADD_CUSTOM -> if (isArabic) "رابط مخصص" else "New connector"
+        ConnectorsRoute.ADD_CUSTOM -> if (isArabic) "إضافة رابط مخصص" else "Add custom connector"
         ConnectorsRoute.CUSTOM_DETAIL -> state.selectedCustomConnector?.name ?: (if (isArabic) "رابط مخصص" else "Connector")
     }
+
+    val colors = DuneTheme.colors
+    val headerFont = if (isArabic) fonts.arabic else FontFamily.Serif
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(soft.sheetBg)
+            .background(colors.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
@@ -218,17 +225,19 @@ fun ConnectorsHubSheet(
                 .widthIn(max = 640.dp)
                 .align(Alignment.TopCenter)
         ) {
-            // Minimal single-line header with `+` button on overview
-            Row(
+            // Minimal centered editorial header matching the reference screenshot,
+            // with search & plus icons on the overview route.
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
             ) {
                 IconButton(
                     onClick = ::navigateBack,
-                    modifier = Modifier.testTag("connectors_hub_close_button")
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .testTag("connectors_hub_close_button")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -239,51 +248,136 @@ fun ConnectorsHubSheet(
 
                 Text(
                     text = headerTitle,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = fontFamily,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = if (route == ConnectorsRoute.OVERVIEW) 19.sp else 17.sp,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = headerFont,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = if (route == ConnectorsRoute.ADD_CUSTOM) 18.5.sp else 20.sp,
+                        letterSpacing = if (isArabic) 0.sp else (-0.25).sp,
                         textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr
                     ),
                     color = soft.inkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = if (route == ConnectorsRoute.OVERVIEW) 96.dp else 56.dp)
                 )
 
-                if (state.isBusy) {
-                    CircularProgressIndicator(
-                        color = soft.inkPrimary,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier
-                            .padding(end = 12.dp)
-                            .size(18.dp)
-                    )
-                } else if (route == ConnectorsRoute.OVERVIEW) {
-                    IconButton(
-                        onClick = {
-                            onSelectTab(ConnectorHubTab.CUSTOM)
-                            route = ConnectorsRoute.ADD_CUSTOM
-                        },
-                        modifier = Modifier.testTag("connectors_add_custom_button")
-                    ) {
-                        Box(
+                Row(
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (state.isBusy) {
+                        CircularProgressIndicator(
+                            color = soft.inkPrimary,
+                            strokeWidth = 2.dp,
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(soft.subtleFill),
-                            contentAlignment = Alignment.Center
+                                .padding(end = 14.dp)
+                                .size(18.dp)
+                        )
+                    } else if (route == ConnectorsRoute.OVERVIEW) {
+                        IconButton(
+                            onClick = {
+                                isSearchOpen = !isSearchOpen
+                                if (!isSearchOpen) searchQuery = ""
+                            },
+                            modifier = Modifier.testTag("connectors_search_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = if (isArabic) "بحث" else "Search",
+                                tint = soft.inkPrimary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                isSearchOpen = false
+                                searchQuery = ""
+                                onSelectTab(ConnectorHubTab.CUSTOM)
+                                route = ConnectorsRoute.ADD_CUSTOM
+                            },
+                            modifier = Modifier.testTag("connectors_add_custom_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = if (isArabic) "إضافة رابط مخصص" else "Add custom connector",
                                 tint = soft.inkPrimary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(23.dp)
                             )
                         }
                     }
-                } else {
-                    Spacer(modifier = Modifier.size(48.dp))
+                }
+            }
+
+            SoftPremiumDivider(insetStart = 0.dp)
+
+            // Expandable minimal inline search field on overview
+            AnimatedVisibility(visible = route == ConnectorsRoute.OVERVIEW && isSearchOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.inputBg)
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            tint = soft.inkMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = fontFamily,
+                                color = soft.inkPrimary,
+                                textDirection = TextDirection.Content
+                            ),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(soft.inkPrimary),
+                            decorationBox = { inner ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            text = if (isArabic) "ابحث في الروابط…" else "Search connectors…",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = fontFamily),
+                                            color = soft.inkMuted
+                                        )
+                                    }
+                                    inner()
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("connectors_search_input")
+                        )
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                ThinCloseIcon(
+                                    tint = soft.inkMuted,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -328,6 +422,7 @@ fun ConnectorsHubSheet(
                     when (currentRoute) {
                         ConnectorsRoute.OVERVIEW -> ConnectorsOverviewContent(
                             state = state,
+                            searchQuery = searchQuery,
                             isGoogleWorkspaceAuthorized = isGoogleWorkspaceAuthorized,
                             activeConnectorIds = activeConnectorIds,
                             isArabic = isArabic,
@@ -372,6 +467,7 @@ fun ConnectorsHubSheet(
                             onRefresh = onRefreshGitHubRepos,
                             onSelectRepo = onSelectGitHubRepo,
                             onCreateRepo = onCreateGitHubRepo,
+                            onOpenTargetPicker = onOpenGitHubTargetPicker,
                             onAskAi = onAskAiWithContext,
                             onOpenExternalUrl = onOpenExternalUrl
                         )
@@ -455,6 +551,7 @@ fun ConnectorsHubSheet(
 @Composable
 private fun ConnectorsOverviewContent(
     state: ExternalConnectorsUiState,
+    searchQuery: String,
     isGoogleWorkspaceAuthorized: Boolean,
     activeConnectorIds: Set<String>,
     isArabic: Boolean,
@@ -469,116 +566,182 @@ private fun ConnectorsOverviewContent(
     onOpenCustom: (String) -> Unit
 ) {
     val soft = rememberSoftPremiumTokens()
+    val q = searchQuery.trim().lowercase()
 
-    // Built-in connectors card
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SectionLabel(text = if (isArabic) "المدمجة" else "Built-in", fontFamily = fontFamily)
-        SoftPremiumCard(
-            modifier = Modifier.fillMaxWidth(),
-            cornerRadius = 22.dp,
-            contentPadding = PaddingValues(vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp)
-        ) {
-            BuiltInConnectorRow(
-                connector = WorkspaceConnector.GITHUB,
-                title = "GitHub",
-                subtitle = if (state.isGitHubConnected) "@${state.gitHubUsername}" else if (isArabic) "المستودعات والكود" else "Repos & code",
-                connected = state.isGitHubConnected,
-                fontFamily = fontFamily,
-                testTag = "connectors_row_github",
-                onClick = onOpenGitHub
-            )
-            SoftPremiumDivider(insetStart = 66.dp)
-            BuiltInConnectorRow(
-                connector = WorkspaceConnector.FIREBASE,
-                title = "Firebase",
-                subtitle = if (state.isFirebaseConnected) state.firebaseProjectId else "Cloud Firestore",
-                connected = state.isFirebaseConnected,
-                fontFamily = fontFamily,
-                testTag = "connectors_row_firebase",
-                onClick = onOpenFirebase
-            )
-            SoftPremiumDivider(insetStart = 66.dp)
-            BuiltInConnectorRow(
-                connector = WorkspaceConnector.MAPS,
-                title = if (isArabic) "الخرائط" else "Maps",
-                subtitle = if (state.isMapsCustomKeyActive) "Google Places" else if (isArabic) "بحث مباشر" else "Live search",
-                connected = true,
-                fontFamily = fontFamily,
-                testTag = "connectors_row_maps",
-                onClick = onOpenMaps
-            )
-            SoftPremiumDivider(insetStart = 66.dp)
-            BuiltInConnectorRow(
-                connector = WorkspaceConnector.DRIVE,
-                title = "Google Workspace",
-                subtitle = if (isGoogleWorkspaceAuthorized) (if (isArabic) "متصل" else "Connected") else "Drive, Gmail, Docs & Sheets",
-                connected = isGoogleWorkspaceAuthorized,
-                fontFamily = fontFamily,
-                testTag = "connectors_row_workspace",
-                onClick = onOpenWorkspace
-            )
-            SoftPremiumDivider(insetStart = 66.dp)
-            ChatToggleConnectorRow(
-                connector = WorkspaceConnector.COLAB_MCP,
-                title = "Colab MCP",
-                subtitle = if (isArabic) "Python و GPU" else "Python & GPU",
-                checked = WorkspaceConnector.COLAB_MCP.id in activeConnectorIds,
-                fontFamily = fontFamily,
-                testTag = "connectors_row_colab",
-                onToggle = { onToggleConnector(WorkspaceConnector.COLAB_MCP.id) }
-            )
-            SoftPremiumDivider(insetStart = 66.dp)
-            BuiltInConnectorRow(
-                connector = WorkspaceConnector.WEBSITE_MCP,
-                title = "Website MCP",
-                subtitle = if (isArabic) "مواقع وأدوات MCP" else "Websites & tools",
-                connected = false,
-                fontFamily = fontFamily,
-                testTag = "connectors_row_website_mcp",
-                onClick = onOpenAiTasks
-            )
-        }
+    data class BuiltInEntry(
+        val id: String,
+        val connector: WorkspaceConnector,
+        val title: String,
+        val subtitle: String,
+        val connected: Boolean,
+        val isToggle: Boolean,
+        val tag: String,
+        val onClick: () -> Unit
+    )
+
+    val builtInItems = listOf(
+        BuiltInEntry(
+            id = "github",
+            connector = WorkspaceConnector.GITHUB,
+            title = "GitHub",
+            subtitle = if (state.isGitHubConnected) "@${state.gitHubUsername}" else if (isArabic) "المستودعات والكود" else "Repos & code",
+            connected = state.isGitHubConnected,
+            isToggle = false,
+            tag = "connectors_row_github",
+            onClick = onOpenGitHub
+        ),
+        BuiltInEntry(
+            id = "firebase",
+            connector = WorkspaceConnector.FIREBASE,
+            title = "Firebase",
+            subtitle = if (state.isFirebaseConnected) state.firebaseProjectId else "Cloud Firestore",
+            connected = state.isFirebaseConnected,
+            isToggle = false,
+            tag = "connectors_row_firebase",
+            onClick = onOpenFirebase
+        ),
+        BuiltInEntry(
+            id = "maps",
+            connector = WorkspaceConnector.MAPS,
+            title = if (isArabic) "الخرائط" else "Maps",
+            subtitle = if (state.isMapsCustomKeyActive) "Google Places" else if (isArabic) "بحث مباشر" else "Live search",
+            connected = true,
+            isToggle = false,
+            tag = "connectors_row_maps",
+            onClick = onOpenMaps
+        ),
+        BuiltInEntry(
+            id = "workspace",
+            connector = WorkspaceConnector.DRIVE,
+            title = "Google Workspace",
+            subtitle = if (isGoogleWorkspaceAuthorized) (if (isArabic) "متصل" else "Connected") else "Drive, Gmail, Docs & Sheets",
+            connected = isGoogleWorkspaceAuthorized,
+            isToggle = false,
+            tag = "connectors_row_workspace",
+            onClick = onOpenWorkspace
+        ),
+        BuiltInEntry(
+            id = "colab",
+            connector = WorkspaceConnector.COLAB_MCP,
+            title = "Colab MCP",
+            subtitle = if (isArabic) "Python و GPU" else "Python & GPU",
+            connected = WorkspaceConnector.COLAB_MCP.id in activeConnectorIds,
+            isToggle = true,
+            tag = "connectors_row_colab",
+            onClick = { onToggleConnector(WorkspaceConnector.COLAB_MCP.id) }
+        ),
+        BuiltInEntry(
+            id = "website_mcp",
+            connector = WorkspaceConnector.WEBSITE_MCP,
+            title = "Website MCP",
+            subtitle = if (isArabic) "مواقع وأدوات MCP" else "Websites & tools",
+            connected = false,
+            isToggle = false,
+            tag = "connectors_row_website_mcp",
+            onClick = onOpenAiTasks
+        )
+    ).filter {
+        q.isEmpty() || it.title.lowercase().contains(q) || it.subtitle.lowercase().contains(q)
     }
 
-    // Custom connectors card
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SectionLabel(text = if (isArabic) "المخصصة" else "Custom", fontFamily = fontFamily)
-        if (state.customConnectors.isEmpty()) {
-            SoftPremiumCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("connectors_add_custom_empty_card"),
-                cornerRadius = 22.dp,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                onClick = onAddCustom
-            ) {
+    val filteredCustom = state.customConnectors.filter {
+        q.isEmpty() || it.name.lowercase().contains(q) || it.endpointUrl.lowercase().contains(q) ||
+            it.runtime.label.lowercase().contains(q)
+    }
+
+    if (builtInItems.isEmpty() && filteredCustom.isEmpty()) {
+        HubEmptyState(
+            text = if (isArabic) "لا توجد روابط مطابقة." else "No matching connectors.",
+            fontFamily = fontFamily
+        )
+        return
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        builtInItems.forEachIndexed { idx, entry ->
+            if (idx > 0) SoftPremiumDivider(insetStart = 66.dp)
+            if (entry.isToggle) {
+                ChatToggleConnectorRow(
+                    connector = entry.connector,
+                    title = entry.title,
+                    subtitle = entry.subtitle,
+                    checked = entry.connected,
+                    fontFamily = fontFamily,
+                    testTag = entry.tag,
+                    onToggle = entry.onClick
+                )
+            } else {
+                BuiltInConnectorRow(
+                    connector = entry.connector,
+                    title = entry.title,
+                    subtitle = entry.subtitle,
+                    connected = entry.connected,
+                    fontFamily = fontFamily,
+                    testTag = entry.tag,
+                    onClick = entry.onClick
+                )
+            }
+        }
+
+        if (filteredCustom.isNotEmpty()) {
+            if (builtInItems.isNotEmpty()) {
+                SoftPremiumDivider(insetStart = 0.dp)
+                Spacer(modifier = Modifier.height(14.dp))
+                SectionLabel(
+                    text = if (isArabic) "مخصصة" else "Custom",
+                    fontFamily = fontFamily,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                )
+            }
+            filteredCustom.forEachIndexed { index, item ->
+                if (index > 0) SoftPremiumDivider(insetStart = 66.dp)
+                val host = remember(item.endpointUrl) {
+                    runCatching { URI(item.endpointUrl).host ?: item.endpointUrl }.getOrDefault(item.endpointUrl)
+                }
+                val sub = buildString {
+                    append(host)
+                    if (item.tools.isNotEmpty()) append(" · ${item.tools.size} tools")
+                }
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 60.dp)
+                        .clickable(role = Role.Button) { onOpenCustom(item.id) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .testTag("connectors_row_custom_${item.id}"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    SoftPremiumIconWell(size = 38.dp, cornerRadius = 19.dp) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            tint = soft.inkPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    CustomRuntimeBadge(runtime = item.runtime)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isArabic) "إضافة رابط مخصص" else "Add custom connector",
+                            text = item.name,
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontFamily = fontFamily,
                                 fontWeight = FontWeight.Medium,
                                 fontSize = 15.sp
                             ),
-                            color = soft.inkPrimary
+                            color = soft.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Node.js, Python, Go, Rust & HTTPS",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = fontFamily),
-                            color = soft.inkMuted
+                            text = sub,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                textDirection = TextDirection.Ltr
+                            ),
+                            color = soft.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (item.isConnected) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(soft.statusDot)
                         )
                     }
                     Icon(
@@ -589,72 +752,48 @@ private fun ConnectorsOverviewContent(
                     )
                 }
             }
-        } else {
-            SoftPremiumCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 22.dp,
-                contentPadding = PaddingValues(vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(0.dp)
+        } else if (q.isEmpty()) {
+            SoftPremiumDivider(insetStart = 66.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 60.dp)
+                    .clickable(role = Role.Button, onClick = onAddCustom)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .testTag("connectors_add_custom_empty_card"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                state.customConnectors.forEachIndexed { index, item ->
-                    if (index > 0) SoftPremiumDivider(insetStart = 66.dp)
-                    val host = remember(item.endpointUrl) {
-                        runCatching { URI(item.endpointUrl).host ?: item.endpointUrl }.getOrDefault(item.endpointUrl)
-                    }
-                    val sub = buildString {
-                        append(host)
-                        if (item.tools.isNotEmpty()) append(" · ${item.tools.size} tools")
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 60.dp)
-                            .clickable(role = Role.Button) { onOpenCustom(item.id) }
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                            .testTag("connectors_row_custom_${item.id}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CustomRuntimeBadge(runtime = item.runtime)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = item.name,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontFamily = fontFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 15.sp
-                                ),
-                                color = soft.inkPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = sub,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    textDirection = TextDirection.Ltr
-                                ),
-                                color = soft.inkMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (item.isConnected) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(soft.statusDot)
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = soft.inkMuted,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                SoftPremiumIconWell(size = 38.dp, cornerRadius = 19.dp) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        tint = soft.inkPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isArabic) "إضافة رابط مخصص" else "Add custom connector",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = fontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 15.sp
+                        ),
+                        color = soft.inkPrimary
+                    )
+                    Text(
+                        text = "Node.js, Python, Go, Rust & HTTPS",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = fontFamily),
+                        color = soft.inkMuted
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = soft.inkMuted,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }
@@ -662,11 +801,11 @@ private fun ConnectorsOverviewContent(
     Text(
         text = if (isArabic) "تُحفظ مفاتيح الجلسة في الذاكرة فقط." else "Session tokens stay in memory only.",
         style = MaterialTheme.typography.labelSmall.copy(fontFamily = fontFamily),
-        color = soft.inkMuted.copy(alpha = 0.78f),
+        color = soft.inkMuted.copy(alpha = 0.72f),
         textAlign = TextAlign.Center,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp)
+            .padding(top = 12.dp)
     )
 }
 
@@ -797,6 +936,7 @@ private fun GitHubDetailContent(
     onRefresh: () -> Unit,
     onSelectRepo: (String) -> Unit,
     onCreateRepo: (String, String, Boolean) -> Unit,
+    onOpenTargetPicker: () -> Unit,
     onAskAi: (String) -> Unit,
     onOpenExternalUrl: (String) -> Unit
 ) {
@@ -994,12 +1134,82 @@ private fun GitHubDetailContent(
                     }
                 }
                 state.selectedGitHubRepo?.let { selected ->
+                    val activeBranch = state.selectedGitHubBranch.ifBlank {
+                        "dune/${selected.name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "changes" }}"
+                    }
+                    SoftPremiumCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 18.dp,
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AccountTree,
+                                contentDescription = null,
+                                tint = soft.inkPrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isArabic) "الفرع النشط: $activeBranch" else "Target branch: $activeBranch",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = fontFamily,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = soft.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isArabic) {
+                                        "الفرع ${selected.defaultBranch} محمي — يُرفع إلى فرع منفصل لتجنب التعارض"
+                                    } else {
+                                        "${selected.defaultBranch} is protected — pushes go to a separate branch"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = fontFamily),
+                                    color = soft.inkMuted
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SoftPremiumSecondaryButton(
+                                modifier = Modifier.weight(1f).testTag("github_change_target_button"),
+                                onClick = onOpenTargetPicker
+                            ) {
+                                Text(
+                                    text = if (isArabic) "تغيير المستودع/الفرع" else "Change target",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = fontFamily),
+                                    color = soft.secondaryInk
+                                )
+                            }
+                            state.lastGitHubCompareUrl?.takeIf { it.isNotBlank() }?.let { compareUrl ->
+                                SoftPremiumSecondaryButton(
+                                    modifier = Modifier.weight(1f).testTag("github_open_compare_button"),
+                                    onClick = { onOpenExternalUrl(compareUrl) }
+                                ) {
+                                    Text(
+                                        text = if (isArabic) "مراجعة PR" else "Compare / PR",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = fontFamily),
+                                        color = soft.secondaryInk
+                                    )
+                                }
+                            }
+                        }
+                    }
                     SoftPremiumPrimaryButton(
                         modifier = Modifier.fillMaxWidth().testTag("github_ask_ai_button"),
                         onClick = {
                             onAskAi(
-                                if (isArabic) "ساعدني في تطوير مشروع لمستودع GitHub: ${selected.fullName} (الفرع ${selected.defaultBranch})."
-                                else "Help me build and push features for my GitHub repository ${selected.fullName} (branch ${selected.defaultBranch})."
+                                if (isArabic) "ساعدني في تطوير مشروع لمستودع GitHub: ${selected.fullName} (على الفرع الآمن $activeBranch، دون تعديل ${selected.defaultBranch})."
+                                else "Help me build and push features for my GitHub repository ${selected.fullName} (on safe branch $activeBranch, keeping ${selected.defaultBranch} protected)."
                             )
                         }
                     ) {
@@ -1547,7 +1757,11 @@ private fun WorkspaceDetailContent(
                         color = soft.inkPrimary
                     )
                     Text(
-                        text = if (isAuthorized) (if (isArabic) "متصل" else "Connected") else (if (isArabic) "غير متصل" else "Not connected"),
+                        text = if (isAuthorized) {
+                            if (isArabic) "متصل عبر OAuth" else "Connected via OAuth"
+                        } else {
+                            if (isArabic) "ربط بنقرة واحدة عبر Google" else "One-click Google OAuth"
+                        },
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = fontFamily),
                         color = if (isAuthorized) soft.statusDot else soft.inkMuted
                     )
@@ -1612,7 +1826,11 @@ private fun WorkspaceDetailContent(
 }
 
 @Composable
-private fun SectionLabel(text: String, fontFamily: FontFamily) {
+private fun SectionLabel(
+    text: String,
+    fontFamily: FontFamily,
+    modifier: Modifier = Modifier
+) {
     val soft = rememberSoftPremiumTokens()
     Text(
         text = text,
@@ -1622,7 +1840,7 @@ private fun SectionLabel(text: String, fontFamily: FontFamily) {
             fontSize = 12.5.sp
         ),
         color = soft.inkMuted,
-        modifier = Modifier.padding(horizontal = 6.dp)
+        modifier = modifier.padding(horizontal = 6.dp)
     )
 }
 

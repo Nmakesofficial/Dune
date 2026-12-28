@@ -10,7 +10,12 @@ import com.example.data.AppAnalytics
 import com.example.data.AppError
 import com.example.data.ChatHistoryStore
 import com.example.data.ChatReplyRepository
+import com.example.data.ColabMcpAgentContext
 import com.example.data.ColabMcpClient
+import com.example.data.ColabMcpIntentHelper
+import com.example.data.ConnectorAction
+import com.example.data.ConnectorCommand
+import com.example.data.ConnectorIntentParser
 import com.example.data.ConnectorResult
 import com.example.data.ConnectorsStore
 import com.example.data.CustomConnectorClient
@@ -21,26 +26,28 @@ import com.example.data.FirebaseConnectorService
 import com.example.data.GeminiAiErrorMapper
 import com.example.data.GeminiChatReplyRepository
 import com.example.data.GeminiRateLimitException
+import com.example.data.GitHubBranchPolicy
 import com.example.data.GitHubConnectorService
 import com.example.data.GoogleDriveWorkspaceService
 import com.example.data.GoogleWorkspaceAuthManager
 import com.example.data.GoogleWorkspaceAuthStatus
+import com.example.data.GoogleWorkspaceHttpException
 import com.example.data.GoogleWorkspaceTaskService
 import com.example.data.InputTooLargeException
 import com.example.data.MapsConnectorService
 import com.example.data.MarketDataService
 import com.example.data.NotebookFormatConverter
+import com.example.data.PartialStreamException
+import com.example.service.GenerationKeepAliveService
 import com.example.data.PreferencesRepository
 import com.example.data.SavedAiTaskData
 import com.example.data.SavedConnectorMetadata
-<<<<<<< HEAD
-=======
 import com.example.data.WebsiteMcpAgentContext
->>>>>>> 953ed56 (Update project with latest changes)
 import com.example.data.WebsiteMcpClient
 import com.example.data.WebsiteMcpTemplateBuilder
 import com.example.data.WebsiteMcpTokenRegistry
 import com.example.data.WorkspaceAuthOutcome
+import com.example.data.WorkspaceAuthScope
 import com.example.security.CrashlyticsReporter
 import com.example.model.AdsPreferences
 import com.example.model.AiTaskCategory
@@ -65,6 +72,7 @@ import com.example.model.ExternalConnectorsUiState
 import com.example.model.WebsiteMcpSite
 import com.example.model.WebsiteMcpTool
 import com.example.model.WorkspaceConnector
+import com.example.model.DunePreferences
 import com.example.model.EnglishFontStyle
 import com.example.model.GeneratedImagePreview
 import com.example.model.HighlightTone
@@ -80,12 +88,14 @@ import com.example.model.SystemVoiceOption
 import com.example.model.TrainingDataPrefs
 import com.example.model.VoicePreset
 import com.example.model.VoiceSessionState
+import com.example.model.GmailInboxWidgetData
 import com.example.model.WishlistItem
 import org.json.JSONObject
 import com.example.ui.theme.detectLanguagesInText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.FlowPreview
@@ -118,8 +128,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val firebaseService = FirebaseConnectorService()
     private val mapsService = MapsConnectorService()
     private val customConnectorClient = CustomConnectorClient()
+    val browserController = com.example.browser.BrowserController(application, viewModelScope)
 
-    private val _uiState = MutableStateFlow(ChatUiState(verseSeed = Random.nextInt(0, 1000)))
+    private val initialDeviceLanguage = PreferencesRepository.resolveDeviceDefaultLanguage(application)
+    private val _uiState = MutableStateFlow(
+        ChatUiState(
+            preferences = DunePreferences(
+                language = initialDeviceLanguage,
+                voiceLanguage = initialDeviceLanguage
+            ),
+            verseSeed = Random.nextInt(0, 1000)
+        )
+    )
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
     private var replyJob: Job? = null
@@ -128,8 +148,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val historyOwner = MutableStateFlow<String?>(null)
     private var historyLoadJob: Job? = null
     private var pendingWorkspaceAction: (suspend (String) -> Unit)? = null
+    private var pendingWorkspaceUnavailableAction: ((String) -> Unit)? = null
     private var pendingTaskWorkspaceAction: (suspend (String) -> Unit)? = null
-    private var pendingConsentForTasks: Boolean = false
+    private var pendingConsentScope: WorkspaceAuthScope = WorkspaceAuthScope.DRIVE_AND_COLAB
 
     private data class TurnOptions(
         val thinking: Boolean,
@@ -173,10 +194,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         historyOwner.value = null // pause autosave while the in-memory chats are swapped
         pendingTaskWorkspaceAction = null
-        pendingConsentForTasks = false
+        pendingConsentScope = WorkspaceAuthScope.DRIVE_AND_COLAB
         WebsiteMcpTokenRegistry.clearAll()
         ExternalConnectorCredentials.clearAll()
         CustomConnectorTokenRegistry.clearAll()
+        browserController.clearAllSessionData()
         _uiState.update { it.withFreshChatContext(sessions = emptyList()) }
         if (normalized == null) return
         historyLoadJob = viewModelScope.launch {
@@ -197,6 +219,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     connectorsState = state.connectorsState.copy(
                         gitHubUsername = savedConnMeta.gitHubUsername,
                         selectedGitHubRepoFullName = savedConnMeta.selectedGitHubRepo.ifBlank { null },
+                        selectedGitHubBranch = savedConnMeta.selectedGitHubBranch,
+                        hasChosenGitHubTarget = savedConnMeta.hasChosenGitHubTarget,
                         firebaseProjectId = savedConnMeta.firebaseProjectId,
                         firebaseCollection = savedConnMeta.firebaseCollection.ifBlank { "items" },
                         mapsLastQuery = savedConnMeta.mapsLastQuery,
@@ -216,6 +240,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         isGhostMode = false,
         isGenerating = false,
         streamingMessageId = null,
+        browserActivity = null,
+        liveProgress = null,
         pendingImageUri = null,
         pendingImageUris = emptyList(),
         pendingFiles = emptyList(),
@@ -373,10 +399,186 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         mutateActiveConnectors { current ->
             if (connectorId in current) current - connectorId else current + connectorId
         }
-        if (turningOn && (connectorId == WorkspaceConnector.DRIVE.id || connectorId == WorkspaceConnector.COLAB_MCP.id)) {
-            ensureGoogleWorkspaceAuthorized(silentOnly = false)
+        if (turningOn && connectorId == WorkspaceConnector.DRIVE.id) {
+            ensureGoogleWorkspaceAuthorized(scope = WorkspaceAuthScope.DRIVE_ONLY, silentOnly = false)
+        } else if (turningOn && connectorId == WorkspaceConnector.COLAB_MCP.id) {
+            ensureGoogleWorkspaceAuthorized(scope = WorkspaceAuthScope.COLAB_ONLY, silentOnly = false)
         } else if (turningOn && (connectorId == WorkspaceConnector.GMAIL.id || connectorId == WorkspaceConnector.DOCS.id || connectorId == WorkspaceConnector.SHEETS.id)) {
-            ensureGoogleTasksAuthorized(silentOnly = true)
+            ensureGoogleTasksAuthorized(silentOnly = false)
+        }
+    }
+
+    /**
+     * One-click OAuth toggle for the on-screen connectors sheet.
+     * - If the service isn't authorized yet, enables it in chat and immediately starts Play Services OAuth.
+     * - If already authorized, toggles it on/off in the current chat without re-prompting OAuth.
+     */
+    fun connectOneClickConnector(connector: WorkspaceConnector) {
+        val state = _uiState.value
+        val isAr = state.preferences.language == AppLanguage.ARABIC
+        val isActive = connector.id in state.activeConnectorIds
+        val label = ConnectorIntentParser.displayName(connector, isAr)
+        when (connector) {
+            WorkspaceConnector.DRIVE -> {
+                mutateActiveConnectors { it + connector.id }
+                if (state.isGoogleWorkspaceAuthorized) {
+                    _uiState.update {
+                        it.copy(
+                            statusBannerMessage = if (isAr) "تم ربط $label" else "$label connected"
+                        )
+                    }
+                } else {
+                    ensureGoogleWorkspaceAuthorized(
+                        scope = WorkspaceAuthScope.DRIVE_ONLY,
+                        silentOnly = false
+                    ) {
+                        _uiState.update {
+                            it.copy(
+                                statusBannerMessage = if (isAr) "تم ربط Google Drive" else "Google Drive connected"
+                            )
+                        }
+                    }
+                }
+            }
+            WorkspaceConnector.COLAB_MCP -> {
+                mutateActiveConnectors { it + connector.id }
+                if (GoogleWorkspaceAuthManager.getValidCachedColabToken() != null) {
+                    _uiState.update {
+                        it.copy(
+                            statusBannerMessage = if (isAr) "تم ربط $label" else "$label connected"
+                        )
+                    }
+                } else {
+                    ensureGoogleWorkspaceAuthorized(
+                        scope = WorkspaceAuthScope.COLAB_ONLY,
+                        silentOnly = false
+                    ) {
+                        _uiState.update {
+                            it.copy(
+                                statusBannerMessage = if (isAr) "تم ربط Google Colab MCP" else "Google Colab MCP connected"
+                            )
+                        }
+                    }
+                }
+            }
+            WorkspaceConnector.GMAIL,
+            WorkspaceConnector.DOCS,
+            WorkspaceConnector.SHEETS -> {
+                mutateActiveConnectors { it + connector.id }
+                if (state.aiTaskState.isGoogleTaskAuthorized) {
+                    _uiState.update {
+                        it.copy(
+                            statusBannerMessage = if (isAr) "تم ربط $label" else "$label connected"
+                        )
+                    }
+                } else {
+                    ensureGoogleTasksAuthorized(silentOnly = false) {
+                        _uiState.update {
+                            it.copy(
+                                statusBannerMessage = if (isAr) {
+                                    "تم ربط Gmail وDocs وSheets بنجاح"
+                                } else {
+                                    "Gmail, Docs & Sheets connected"
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            else -> {
+                if (!isActive) mutateActiveConnectors { it + connector.id }
+                _uiState.update {
+                    it.copy(
+                        statusBannerMessage = if (isAr) "تم ربط $label" else "$label connected"
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Explicit one-tap disconnect for the on-screen connectors bottom card and AI prompt commands.
+     * Immediately removes the connector from the active session and shows live feedback.
+     */
+    fun disconnectOneClickConnector(connector: WorkspaceConnector) {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val label = ConnectorIntentParser.displayName(connector, isAr)
+        mutateActiveConnectors { current -> current - connector.id }
+        _uiState.update {
+            it.copy(
+                statusBannerMessage = if (isAr) "تم فصل $label" else "$label disconnected"
+            )
+        }
+    }
+
+    private fun applyConnectorCommand(command: ConnectorCommand, openSheet: Boolean) {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val names = command.connectors.joinToString(", ") {
+            ConnectorIntentParser.displayName(it, isAr)
+        }
+        val targetIds = command.connectors.map { it.id }.toSet()
+        when (command.action) {
+            ConnectorAction.CONNECT -> {
+                mutateActiveConnectors { it + targetIds }
+                val needsDrive = WorkspaceConnector.DRIVE in command.connectors &&
+                    !_uiState.value.isGoogleWorkspaceAuthorized
+                val needsColab = WorkspaceConnector.COLAB_MCP in command.connectors &&
+                    GoogleWorkspaceAuthManager.getValidCachedColabToken() == null
+                val needsTasks = command.connectors.any {
+                    it == WorkspaceConnector.GMAIL ||
+                        it == WorkspaceConnector.DOCS ||
+                        it == WorkspaceConnector.SHEETS
+                } && !_uiState.value.aiTaskState.isGoogleTaskAuthorized
+
+                if (needsDrive) {
+                    ensureGoogleWorkspaceAuthorized(
+                        scope = if (needsColab) WorkspaceAuthScope.DRIVE_AND_COLAB else WorkspaceAuthScope.DRIVE_ONLY,
+                        silentOnly = false,
+                        fallbackToDriveOnUnavailable = true
+                    )
+                } else if (needsColab) {
+                    ensureGoogleWorkspaceAuthorized(
+                        scope = WorkspaceAuthScope.COLAB_ONLY,
+                        silentOnly = false
+                    )
+                } else if (needsTasks) {
+                    ensureGoogleTasksAuthorized(silentOnly = false)
+                }
+                val wantsGitHub = WorkspaceConnector.GITHUB in command.connectors
+                if (wantsGitHub && !_uiState.value.connectorsState.isGitHubConnected) {
+                    updateConnectorsState {
+                        it.copy(
+                            isGitHubPatSheetOpen = true,
+                            statusMessage = null,
+                            errorMessage = null
+                        )
+                    }
+                    _uiState.update {
+                        it.copy(
+                            statusBannerMessage = if (isAr) "أدخل رمز GitHub (PAT) لإكمال الربط" else "Paste your GitHub PAT to connect"
+                        )
+                    }
+                    return
+                }
+                _uiState.update {
+                    it.copy(
+                        isConnectorsPopoverOpen = openSheet || it.isConnectorsPopoverOpen,
+                        statusBannerMessage = if (isAr) "تم ربط $names" else "$names connected"
+                    )
+                }
+            }
+            ConnectorAction.DISCONNECT -> {
+                mutateActiveConnectors { it - targetIds }
+                if (WorkspaceConnector.GITHUB in command.connectors) {
+                    disconnectGitHub()
+                }
+                _uiState.update {
+                    it.copy(
+                        isConnectorsPopoverOpen = openSheet || it.isConnectorsPopoverOpen,
+                        statusBannerMessage = if (isAr) "تم فصل $names" else "$names disconnected"
+                    )
+                }
+            }
         }
     }
 
@@ -390,19 +592,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         if (turningOn) {
-            ensureGoogleWorkspaceAuthorized(silentOnly = false)
+            ensureGoogleWorkspaceAuthorized(scope = WorkspaceAuthScope.DRIVE_ONLY, silentOnly = false)
         }
     }
 
     fun connectGoogleWorkspace() {
-        ensureGoogleWorkspaceAuthorized(silentOnly = false) {
-            val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        ensureGoogleWorkspaceAuthorized(
+            scope = WorkspaceAuthScope.DRIVE_AND_COLAB,
+            silentOnly = false,
+            fallbackToDriveOnUnavailable = true
+        ) {
+            val hasColab = GoogleWorkspaceAuthManager.getValidCachedColabToken() != null
             _uiState.update {
                 it.copy(
-                    statusBannerMessage = if (isAr) {
-                        "تم ربط Google Drive وColab MCP"
-                    } else {
-                        "Google Drive & Colab MCP connected"
+                    statusBannerMessage = when {
+                        hasColab && isAr -> "تم ربط Google Drive وColab MCP"
+                        hasColab -> "Google Drive & Colab MCP connected"
+                        isAr -> "تم ربط Google Drive (تأكّد من تفعيل Colab MCP API)"
+                        else -> "Google Drive connected (enable Colaboratory API for Colab MCP)"
                     }
                 )
             }
@@ -419,13 +627,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onWorkspaceAuthorizationResult(data: Intent?) {
-        val forTasks = pendingConsentForTasks
-        pendingConsentForTasks = false
+    fun onWorkspaceAuthorizationResult(
+        data: Intent?,
+        resultCode: Int = android.app.Activity.RESULT_OK
+    ) {
+        val consentScope = pendingConsentScope
+        pendingConsentScope = WorkspaceAuthScope.DRIVE_AND_COLAB
+        val forTasks = consentScope == WorkspaceAuthScope.TASKS
         val outcome = GoogleWorkspaceAuthManager.handleAuthorizationActivityResult(
             context = getApplication(),
             data = data,
-            forTasks = forTasks
+            forTasks = forTasks,
+            scope = consentScope,
+            resultCode = resultCode
         )
         val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
         if (forTasks) {
@@ -460,60 +674,92 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     updateAiTaskState {
                         it.copy(isBusy = false, errorMessage = outcome.message)
                     }
+                    _uiState.update { it.copy(statusBannerMessage = outcome.message) }
                 }
             }
             return
         }
 
         val pendingAction = pendingWorkspaceAction
+        val pendingUnavailable = pendingWorkspaceUnavailableAction
         pendingWorkspaceAction = null
+        pendingWorkspaceUnavailableAction = null
         when (outcome) {
             is WorkspaceAuthOutcome.Authorized -> {
                 if (pendingAction != null) {
                     viewModelScope.launch { pendingAction(outcome.accessToken) }
                 } else {
-                    _uiState.update {
-                        it.copy(
-                            statusBannerMessage = if (isAr) {
-                                "تم تفعيل صلاحيات Google Drive وColab MCP"
-                            } else {
-                                "Google Drive & Colab MCP authorized"
-                            }
-                        )
+                    val label = when (consentScope) {
+                        WorkspaceAuthScope.DRIVE_ONLY -> if (isAr) "تم تفعيل صلاحيات Google Drive" else "Google Drive authorized"
+                        WorkspaceAuthScope.COLAB_ONLY -> if (isAr) "تم تفعيل صلاحيات Google Colab MCP" else "Google Colab MCP authorized"
+                        else -> if (isAr) "تم تفعيل صلاحيات Google Drive وColab MCP" else "Google Drive & Colab MCP authorized"
                     }
+                    _uiState.update { it.copy(statusBannerMessage = label) }
                 }
             }
             is WorkspaceAuthOutcome.NeedsConsent -> Unit
             is WorkspaceAuthOutcome.Unavailable -> {
-                _uiState.update { it.copy(statusBannerMessage = outcome.message) }
+                if (consentScope == WorkspaceAuthScope.DRIVE_AND_COLAB &&
+                    !outcome.message.contains("cancelled", ignoreCase = true)
+                ) {
+                    ensureGoogleWorkspaceAuthorized(
+                        scope = WorkspaceAuthScope.DRIVE_ONLY,
+                        silentOnly = false,
+                        onUnavailable = pendingUnavailable,
+                        onAuthorized = pendingAction
+                    )
+                } else {
+                    _uiState.update { it.copy(statusBannerMessage = outcome.message) }
+                    pendingUnavailable?.invoke(outcome.message)
+                }
             }
         }
     }
 
     private fun ensureGoogleWorkspaceAuthorized(
+        scope: WorkspaceAuthScope = WorkspaceAuthScope.DRIVE_AND_COLAB,
         silentOnly: Boolean,
+        fallbackToDriveOnUnavailable: Boolean = false,
+        onUnavailable: ((String) -> Unit)? = null,
         onAuthorized: (suspend (String) -> Unit)? = null
     ) {
         viewModelScope.launch {
-            when (val outcome = GoogleWorkspaceAuthManager.requestAuthorization(getApplication())) {
+            when (val outcome = GoogleWorkspaceAuthManager.requestForScope(getApplication(), scope)) {
                 is WorkspaceAuthOutcome.Authorized -> {
                     onAuthorized?.invoke(outcome.accessToken)
                 }
                 is WorkspaceAuthOutcome.NeedsConsent -> {
                     if (!silentOnly) {
-                        pendingConsentForTasks = false
+                        pendingConsentScope = scope
                         pendingWorkspaceAction = onAuthorized
+                        pendingWorkspaceUnavailableAction = onUnavailable
                         _uiState.update {
                             it.copy(
                                 pendingConsentId = UUID.randomUUID().toString(),
                                 pendingConsentIntentSender = outcome.intentSender
                             )
                         }
+                    } else {
+                        onUnavailable?.invoke("Authorization required.")
                     }
                 }
                 is WorkspaceAuthOutcome.Unavailable -> {
-                    if (!silentOnly) {
-                        _uiState.update { it.copy(statusBannerMessage = outcome.message) }
+                    if (fallbackToDriveOnUnavailable &&
+                        scope == WorkspaceAuthScope.DRIVE_AND_COLAB &&
+                        !outcome.message.contains("cancelled", ignoreCase = true)
+                    ) {
+                        ensureGoogleWorkspaceAuthorized(
+                            scope = WorkspaceAuthScope.DRIVE_ONLY,
+                            silentOnly = silentOnly,
+                            fallbackToDriveOnUnavailable = false,
+                            onUnavailable = onUnavailable,
+                            onAuthorized = onAuthorized
+                        )
+                    } else {
+                        if (!silentOnly) {
+                            _uiState.update { it.copy(statusBannerMessage = outcome.message) }
+                        }
+                        onUnavailable?.invoke(outcome.message)
                     }
                 }
             }
@@ -532,7 +778,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 is WorkspaceAuthOutcome.NeedsConsent -> {
                     if (!silentOnly) {
-                        pendingConsentForTasks = true
+                        pendingConsentScope = WorkspaceAuthScope.TASKS
                         pendingTaskWorkspaceAction = onAuthorized
                         _uiState.update {
                             it.copy(
@@ -547,6 +793,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         updateAiTaskState {
                             it.copy(isBusy = false, errorMessage = outcome.message)
                         }
+                        _uiState.update { it.copy(statusBannerMessage = outcome.message) }
                     }
                 }
             }
@@ -637,6 +884,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 SavedConnectorMetadata(
                     gitHubUsername = s.gitHubUsername,
                     selectedGitHubRepo = s.selectedGitHubRepoFullName.orEmpty(),
+                    selectedGitHubBranch = s.selectedGitHubBranch,
+                    hasChosenGitHubTarget = s.hasChosenGitHubTarget,
                     firebaseProjectId = s.firebaseProjectId,
                     firebaseCollection = s.firebaseCollection.ifBlank { "items" },
                     mapsLastQuery = s.mapsLastQuery,
@@ -670,35 +919,281 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openGitHubPatSheet(pendingPushMessageId: String? = null, allowMain: Boolean = false) {
+        val pendingProjectName = pendingPushMessageId?.let { id ->
+            _uiState.value.activeMessages.firstOrNull { it.id == id }?.devProject?.projectName
+        }
+        updateConnectorsState {
+            it.copy(
+                isGitHubPatSheetOpen = true,
+                pendingGitHubPushMessageId = pendingPushMessageId ?: it.pendingGitHubPushMessageId,
+                pendingGitHubProjectName = pendingProjectName ?: it.pendingGitHubProjectName,
+                pendingGitHubAllowMain = if (pendingPushMessageId != null) allowMain else it.pendingGitHubAllowMain,
+                errorMessage = null,
+                statusMessage = null
+            )
+        }
+    }
+
+    fun dismissGitHubPatSheet() {
+        updateConnectorsState {
+            it.copy(
+                isGitHubPatSheetOpen = false,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun openGitHubTargetPicker(pendingPushMessageId: String? = null, allowMain: Boolean = false) {
+        val state = _uiState.value
+        val token = ExternalConnectorCredentials.gitHubToken
+        if (token.isNullOrBlank() || !state.connectorsState.isGitHubConnected) {
+            openGitHubPatSheet(pendingPushMessageId, allowMain)
+            return
+        }
+        val pendingProjectName = pendingPushMessageId?.let { id ->
+            state.activeMessages.firstOrNull { it.id == id }?.devProject?.projectName
+        }
+        updateConnectorsState {
+            it.copy(
+                isGitHubTargetPickerOpen = true,
+                pendingGitHubPushMessageId = pendingPushMessageId ?: it.pendingGitHubPushMessageId,
+                pendingGitHubProjectName = pendingProjectName ?: it.pendingGitHubProjectName,
+                pendingGitHubAllowMain = if (pendingPushMessageId != null) allowMain else it.pendingGitHubAllowMain,
+                errorMessage = null
+            )
+        }
+        state.connectorsState.selectedGitHubRepo?.fullName?.let { loadGitHubBranches(it) }
+    }
+
+    fun dismissGitHubTargetPicker() {
+        updateConnectorsState {
+            it.copy(
+                isGitHubTargetPickerOpen = false,
+                pendingGitHubPushMessageId = null,
+                pendingGitHubProjectName = null,
+                pendingGitHubAllowMain = false,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun loadGitHubBranches(fullName: String) {
+        val token = ExternalConnectorCredentials.gitHubToken ?: return
+        val parts = fullName.split("/")
+        if (parts.size != 2) return
+        viewModelScope.launch {
+            when (val res = gitHubService.listBranches(token, parts[0], parts[1])) {
+                is ConnectorResult.Success -> {
+                    updateConnectorsState { it.copy(gitHubBranches = res.data) }
+                }
+                is ConnectorResult.Error -> {
+                    // Keep existing UI quiet if branches fail temporarily on empty/new repo.
+                }
+            }
+        }
+    }
+
     fun connectGitHub(token: String) {
         val clean = token.trim()
         if (clean.isBlank()) return
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
         viewModelScope.launch {
             updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
             when (val userRes = gitHubService.verifyAndGetUser(clean)) {
                 is ConnectorResult.Error -> {
-                    updateConnectorsState { it.copy(isBusy = false, errorMessage = userRes.message) }
+                    updateConnectorsState {
+                        it.copy(
+                            isBusy = false,
+                            errorMessage = GitHubBranchPolicy.friendlyGitHubError(userRes.code, userRes.message, "authenticate")
+                        )
+                    }
                 }
                 is ConnectorResult.Success -> {
                     ExternalConnectorCredentials.gitHubToken = clean
                     val reposRes = gitHubService.listRepos(clean)
                     val repos = (reposRes as? ConnectorResult.Success)?.data.orEmpty()
+                    val previousState = _uiState.value.connectorsState
+                    val savedRepoMatch = previousState.selectedGitHubRepoFullName
+                        ?.takeIf { full -> repos.any { it.fullName == full } }
+                    val canReuseSavedTarget = previousState.hasChosenGitHubTarget && savedRepoMatch != null
+                    val pickedRepoObj = if (canReuseSavedTarget) repos.firstOrNull { it.fullName == savedRepoMatch } else null
+                    val safeBranch = if (pickedRepoObj != null) {
+                        GitHubBranchPolicy.chooseTargetBranch(
+                            projectName = previousState.pendingGitHubProjectName ?: pickedRepoObj.name,
+                            defaultBranch = pickedRepoObj.defaultBranch,
+                            preferredBranch = previousState.selectedGitHubBranch,
+                            allowMainBranch = false,
+                            reuseExistingPreferred = true
+                        )
+                    } else {
+                        previousState.selectedGitHubBranch
+                    }
+                    val pendingMsgId = previousState.pendingGitHubPushMessageId
+                    val pendingAllowMain = previousState.pendingGitHubAllowMain
+
+                    mutateActiveConnectors { it + WorkspaceConnector.GITHUB.id }
                     updateConnectorsState { state ->
-                        val picked = state.selectedGitHubRepoFullName
-                            ?.takeIf { full -> repos.any { it.fullName == full } }
-                            ?: repos.firstOrNull()?.fullName
                         state.copy(
                             isBusy = false,
                             isGitHubConnected = true,
+                            isGitHubPatSheetOpen = false,
+                            isGitHubTargetPickerOpen = !canReuseSavedTarget,
                             gitHubUsername = userRes.data.login,
                             gitHubAvatarUrl = userRes.data.avatarUrl,
                             gitHubRepos = repos,
-                            selectedGitHubRepoFullName = picked,
-                            statusMessage = "Connected to GitHub as @${userRes.data.login} (${repos.size} repos).",
+                            selectedGitHubRepoFullName = savedRepoMatch ?: repos.firstOrNull()?.fullName,
+                            selectedGitHubBranch = safeBranch,
+                            statusMessage = if (canReuseSavedTarget) {
+                                "Connected as @${userRes.data.login} · reusing $savedRepoMatch ($safeBranch)."
+                            } else {
+                                "Connected as @${userRes.data.login}. Choose a new or existing repo."
+                            },
                             errorMessage = (reposRes as? ConnectorResult.Error)?.message
                         )
                     }
                     persistConnectorMetadata()
+
+                    if (pickedRepoObj != null) {
+                        loadGitHubBranches(pickedRepoObj.fullName)
+                        val msg = if (isAr) {
+                            "تم الاتصال بـ GitHub باسم **@${userRes.data.login}**. سأستخدم المستودع المحفوظ **${pickedRepoObj.fullName}** على الفرع الآمن **`$safeBranch`** (الفرع `${pickedRepoObj.defaultBranch}` محمي ولن يُعدّل إلا بطلب صريح)."
+                        } else {
+                            "Connected to GitHub as **@${userRes.data.login}**. Reusing your saved repo **${pickedRepoObj.fullName}** on safe branch **`$safeBranch`** (`${pickedRepoObj.defaultBranch}` stays protected unless you explicitly ask)."
+                        }
+                        appendGitHubAssistantReply(msg, if (isAr) "تم ربط GitHub" else "GitHub connected", isAr)
+                        if (pendingMsgId != null) {
+                            updateConnectorsState {
+                                it.copy(
+                                    pendingGitHubPushMessageId = null,
+                                    pendingGitHubProjectName = null,
+                                    pendingGitHubAllowMain = false
+                                )
+                            }
+                            pushDevProjectToGitHub(pendingMsgId, explicitBranch = safeBranch, allowMain = pendingAllowMain)
+                        }
+                    } else {
+                        val firstRepo = repos.firstOrNull()
+                        if (firstRepo != null) loadGitHubBranches(firstRepo.fullName)
+                        val msg = if (isAr) {
+                            "تم الاتصال باسم **@${userRes.data.login}** (${repos.size} مستودع). اختر الآن وجهة الكود (مستودع موجود أو جديد) وسأحفظها تلقائياً للرفعات القادمة — مع الرفع إلى فرع منفصل لحماية `main`."
+                        } else {
+                            "Connected as **@${userRes.data.login}** (${repos.size} repos). Choose where your code should go — **existing** or **new** repository. I'll remember your choice so future pushes go straight there on a safe branch (never `main` unless you say so)."
+                        }
+                        appendGitHubAssistantReply(msg, if (isAr) "اختر مستودع GitHub" else "Choose GitHub target", isAr)
+                    }
+                }
+            }
+        }
+    }
+
+    fun confirmGitHubTargetExisting(fullName: String, branch: String, allowMain: Boolean) {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val state = _uiState.value.connectorsState
+        val repo = state.gitHubRepos.firstOrNull { it.fullName == fullName } ?: return
+        val safeBranch = GitHubBranchPolicy.chooseTargetBranch(
+            projectName = state.pendingGitHubProjectName ?: repo.name,
+            defaultBranch = repo.defaultBranch,
+            requestedBranch = branch,
+            allowMainBranch = allowMain,
+            reuseExistingPreferred = true
+        )
+        val pendingMsgId = state.pendingGitHubPushMessageId
+        val storedBranch = if (GitHubBranchPolicy.isProtectedMainBranch(safeBranch, repo.defaultBranch)) {
+            "" // Never persist main/master as the default automatic push target!
+        } else {
+            safeBranch
+        }
+        mutateActiveConnectors { it + WorkspaceConnector.GITHUB.id }
+        updateConnectorsState {
+            it.copy(
+                selectedGitHubRepoFullName = repo.fullName,
+                selectedGitHubBranch = storedBranch,
+                hasChosenGitHubTarget = true,
+                allowPushToMainOnce = allowMain,
+                isGitHubTargetPickerOpen = false,
+                pendingGitHubPushMessageId = null,
+                pendingGitHubProjectName = null,
+                pendingGitHubAllowMain = false,
+                statusMessage = "Target saved: ${repo.fullName} ($safeBranch)",
+                errorMessage = null
+            )
+        }
+        persistConnectorMetadata()
+        loadGitHubBranches(repo.fullName)
+
+        if (pendingMsgId != null) {
+            pushDevProjectToGitHub(pendingMsgId, explicitBranch = safeBranch, allowMain = allowMain)
+        } else {
+            val branchNote = if (allowMain && GitHubBranchPolicy.isProtectedMainBranch(safeBranch, repo.defaultBranch)) {
+                if (isAr) "تم تفعيل الرفع المباشر إلى `$safeBranch` لهذه المرة فقط." else "Direct push to `$safeBranch` enabled for this push only."
+            } else {
+                if (isAr) "سيُرفع الكود إلى الفرع الآمن **`$safeBranch`** دون لمس `${repo.defaultBranch}`." else "Code will push to safe branch **`$safeBranch`** without touching `${repo.defaultBranch}`."
+            }
+            val msg = if (isAr) {
+                "تم حفظ المستودع **${repo.fullName}** للرفعات القادمة. $branchNote"
+            } else {
+                "Saved **${repo.fullName}** for future pushes. $branchNote"
+            }
+            appendGitHubAssistantReply(msg, if (isAr) "تم حفظ الوجهة" else "Target saved", isAr)
+        }
+    }
+
+    fun confirmGitHubTargetNew(name: String, description: String, isPrivate: Boolean, branch: String) {
+        val token = ExternalConnectorCredentials.gitHubToken ?: run {
+            openGitHubPatSheet()
+            return
+        }
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val pendingMsgId = _uiState.value.connectorsState.pendingGitHubPushMessageId
+        val pendingProjectName = _uiState.value.connectorsState.pendingGitHubProjectName
+        viewModelScope.launch {
+            updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
+            when (val res = gitHubService.createRepo(token, name, description, isPrivate)) {
+                is ConnectorResult.Error -> {
+                    updateConnectorsState {
+                        it.copy(
+                            isBusy = false,
+                            errorMessage = GitHubBranchPolicy.friendlyGitHubError(res.code, res.message, "create repository")
+                        )
+                    }
+                }
+                is ConnectorResult.Success -> {
+                    val created = res.data
+                    val safeBranch = GitHubBranchPolicy.chooseTargetBranch(
+                        projectName = pendingProjectName ?: created.name,
+                        defaultBranch = created.defaultBranch,
+                        requestedBranch = branch,
+                        allowMainBranch = false,
+                        reuseExistingPreferred = true
+                    )
+                    mutateActiveConnectors { it + WorkspaceConnector.GITHUB.id }
+                    updateConnectorsState { state ->
+                        state.copy(
+                            isBusy = false,
+                            gitHubRepos = listOf(created) + state.gitHubRepos,
+                            selectedGitHubRepoFullName = created.fullName,
+                            selectedGitHubBranch = safeBranch,
+                            hasChosenGitHubTarget = true,
+                            isGitHubTargetPickerOpen = false,
+                            pendingGitHubPushMessageId = null,
+                            pendingGitHubProjectName = null,
+                            pendingGitHubAllowMain = false,
+                            lastGitHubOutput = created.htmlUrl,
+                            statusMessage = "Created ${created.fullName} · branch $safeBranch"
+                        )
+                    }
+                    persistConnectorMetadata()
+                    if (pendingMsgId != null) {
+                        pushDevProjectToGitHub(pendingMsgId, explicitBranch = safeBranch, allowMain = false)
+                    } else {
+                        val msg = if (isAr) {
+                            "تم إنشاء المستودع **${created.fullName}** وحفظه كوجهتك الافتراضية على الفرع الآمن **`$safeBranch`**."
+                        } else {
+                            "Created **${created.fullName}** and saved it as your default target on safe branch **`$safeBranch`** (`${created.defaultBranch}` stays protected)."
+                        }
+                        appendGitHubAssistantReply(msg, if (isAr) "تم إنشاء المستودع" else "Repository created", isAr)
+                    }
                 }
             }
         }
@@ -710,6 +1205,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 isGitHubConnected = false,
                 gitHubRepos = emptyList(),
+                gitHubBranches = emptyList(),
+                allowPushToMainOnce = false,
+                isGitHubPatSheetOpen = false,
+                isGitHubTargetPickerOpen = false,
+                pendingGitHubPushMessageId = null,
+                pendingGitHubProjectName = null,
+                pendingGitHubAllowMain = false,
                 statusMessage = "GitHub disconnected and token cleared from memory.",
                 errorMessage = null
             )
@@ -724,7 +1226,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
             when (val res = gitHubService.listRepos(token)) {
-                is ConnectorResult.Error -> updateConnectorsState { it.copy(isBusy = false, errorMessage = res.message) }
+                is ConnectorResult.Error -> updateConnectorsState {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = GitHubBranchPolicy.friendlyGitHubError(res.code, res.message, "list repositories")
+                    )
+                }
                 is ConnectorResult.Success -> {
                     updateConnectorsState { state ->
                         val picked = state.selectedGitHubRepoFullName
@@ -744,10 +1251,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectGitHubRepo(fullName: String) {
+        val repo = _uiState.value.connectorsState.gitHubRepos.firstOrNull { it.fullName == fullName }
+        val safeBranch = if (repo != null) {
+            GitHubBranchPolicy.chooseTargetBranch(
+                projectName = repo.name,
+                defaultBranch = repo.defaultBranch,
+                allowMainBranch = false,
+                reuseExistingPreferred = true
+            )
+        } else ""
         updateConnectorsState {
-            it.copy(selectedGitHubRepoFullName = fullName, statusMessage = "Selected $fullName", errorMessage = null)
+            it.copy(
+                selectedGitHubRepoFullName = fullName,
+                selectedGitHubBranch = safeBranch,
+                hasChosenGitHubTarget = true,
+                statusMessage = "Selected $fullName ($safeBranch)",
+                errorMessage = null
+            )
         }
         persistConnectorMetadata()
+        loadGitHubBranches(fullName)
     }
 
     fun createGitHubRepo(name: String, description: String, isPrivate: Boolean) {
@@ -758,16 +1281,29 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
             when (val res = gitHubService.createRepo(token, name, description, isPrivate)) {
-                is ConnectorResult.Error -> updateConnectorsState { it.copy(isBusy = false, errorMessage = res.message) }
+                is ConnectorResult.Error -> updateConnectorsState {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = GitHubBranchPolicy.friendlyGitHubError(res.code, res.message, "create repository")
+                    )
+                }
                 is ConnectorResult.Success -> {
                     val created = res.data
+                    val safeBranch = GitHubBranchPolicy.chooseTargetBranch(
+                        projectName = created.name,
+                        defaultBranch = created.defaultBranch,
+                        allowMainBranch = false,
+                        reuseExistingPreferred = true
+                    )
                     updateConnectorsState { state ->
                         state.copy(
                             isBusy = false,
                             gitHubRepos = listOf(created) + state.gitHubRepos,
                             selectedGitHubRepoFullName = created.fullName,
+                            selectedGitHubBranch = safeBranch,
+                            hasChosenGitHubTarget = true,
                             lastGitHubOutput = created.htmlUrl,
-                            statusMessage = "Created repository ${created.fullName}."
+                            statusMessage = "Created repository ${created.fullName} (safe branch: $safeBranch)."
                         )
                     }
                     persistConnectorMetadata()
@@ -776,64 +1312,150 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun pushDevProjectToGitHub(messageId: String) {
+    fun pushDevProjectToGitHub(
+        messageId: String,
+        explicitBranch: String? = null,
+        allowMain: Boolean = false
+    ) {
         val state = _uiState.value
+        val isAr = state.preferences.language == AppLanguage.ARABIC
         val msg = state.activeMessages.firstOrNull { it.id == messageId } ?: return
         val project = msg.devProject ?: return
         val token = ExternalConnectorCredentials.gitHubToken
         if (token.isNullOrBlank() || !state.connectorsState.isGitHubConnected) {
-            openConnectorsHub(ConnectorHubTab.GITHUB)
-            updateConnectorsState {
-                it.copy(statusMessage = "Connect GitHub to push '${project.projectName}'.")
-            }
+            openGitHubPatSheet(pendingPushMessageId = messageId, allowMain = allowMain)
+            showStatusBanner(if (isAr) "اربط GitHub لرفع '${project.projectName}'" else "Connect GitHub to push '${project.projectName}'.")
             return
         }
+        val connState = state.connectorsState
+        val targetRepo = connState.selectedGitHubRepo
+        // First time (no remembered repo yet): ask New vs Existing instead of silently creating or picking main.
+        if (!connState.hasChosenGitHubTarget || targetRepo == null) {
+            openGitHubTargetPicker(pendingPushMessageId = messageId, allowMain = allowMain)
+            return
+        }
+
+        val effectiveAllowMain = allowMain || connState.allowPushToMainOnce
+        val existingBranchNames = connState.gitHubBranches.map { it.name }.toSet()
+        val targetBranch = GitHubBranchPolicy.chooseTargetBranch(
+            projectName = project.projectName,
+            defaultBranch = targetRepo.defaultBranch,
+            requestedBranch = explicitBranch.orEmpty(),
+            preferredBranch = connState.selectedGitHubBranch,
+            existingBranches = existingBranchNames,
+            allowMainBranch = effectiveAllowMain,
+            reuseExistingPreferred = true
+        )
+
         viewModelScope.launch {
             updateConnectorsState { it.copy(isBusy = true, statusMessage = null, errorMessage = null) }
-            val existingRepo = _uiState.value.connectorsState.selectedGitHubRepo
-            val targetRepo = if (existingRepo != null) {
-                existingRepo
-            } else {
-                val repoName = GitHubConnectorService.sanitizeRepoName(project.projectName) ?: "dune-project"
-                when (val createRes = gitHubService.createRepo(token, repoName, project.summary, isPrivate = true)) {
-                    is ConnectorResult.Error -> {
-                        updateConnectorsState { it.copy(isBusy = false, errorMessage = createRes.message) }
-                        showStatusBanner("GitHub push failed: ${createRes.message}")
-                        return@launch
-                    }
-                    is ConnectorResult.Success -> {
-                        updateConnectorsState {
-                            it.copy(
-                                gitHubRepos = listOf(createRes.data) + it.gitHubRepos,
-                                selectedGitHubRepoFullName = createRes.data.fullName
-                            )
-                        }
-                        createRes.data
-                    }
-                }
-            }
             when (val pushRes = gitHubService.pushFiles(
                 token = token,
                 owner = targetRepo.owner,
                 repo = targetRepo.name,
-                branch = targetRepo.defaultBranch,
+                branch = targetBranch,
                 files = project.files,
-                commitMessage = "Add ${project.projectName} (${project.stackLabel})"
+                commitMessage = "Add ${project.projectName} (${project.stackLabel})",
+                defaultBranch = targetRepo.defaultBranch,
+                allowMainBranch = effectiveAllowMain
             )) {
                 is ConnectorResult.Error -> {
-                    updateConnectorsState { it.copy(isBusy = false, errorMessage = pushRes.message) }
-                    showStatusBanner("GitHub push failed: ${pushRes.message}")
-                }
-                is ConnectorResult.Success -> {
+                    val friendly = GitHubBranchPolicy.friendlyGitHubError(pushRes.code, pushRes.message, "push files")
                     updateConnectorsState {
                         it.copy(
                             isBusy = false,
-                            lastGitHubOutput = pushRes.data.repoUrl,
-                            statusMessage = "Pushed ${pushRes.data.pushedCount} files to ${pushRes.data.repoFullName}."
+                            allowPushToMainOnce = false,
+                            errorMessage = friendly
                         )
                     }
-                    showStatusBanner("Pushed ${pushRes.data.pushedCount} files to ${pushRes.data.repoFullName}")
+                    showStatusBanner("GitHub push failed: $friendly")
+                }
+                is ConnectorResult.Success -> {
+                    val outcome = pushRes.data
+                    val rememberedBranch = if (GitHubBranchPolicy.isProtectedMainBranch(outcome.branch, targetRepo.defaultBranch)) {
+                        connState.selectedGitHubBranch
+                    } else {
+                        outcome.branch
+                    }
+                    updateConnectorsState {
+                        it.copy(
+                            isBusy = false,
+                            selectedGitHubBranch = rememberedBranch,
+                            allowPushToMainOnce = false,
+                            lastGitHubOutput = outcome.repoUrl,
+                            lastGitHubBranch = outcome.branch,
+                            lastGitHubCompareUrl = outcome.compareUrl.takeIf { url -> url != outcome.repoUrl },
+                            statusMessage = "Pushed ${outcome.pushedCount} files to ${outcome.repoFullName} (${outcome.branch})."
+                        )
+                    }
+                    val branchNote = when {
+                        effectiveAllowMain && GitHubBranchPolicy.isProtectedMainBranch(outcome.branch, targetRepo.defaultBranch) ->
+                            if (isAr) "تم الرفع مباشرةً إلى `${outcome.branch}` بناءً على طلبك." else "Pushed directly to `${outcome.branch}` as requested."
+                        outcome.createdBranch ->
+                            if (isAr) "أُنشئ الفرع الآمن **`${outcome.branch}`** تلقائياً لحماية `${targetRepo.defaultBranch}`." else "Created safe branch **`${outcome.branch}`** automatically to keep `${targetRepo.defaultBranch}` protected."
+                        else ->
+                            if (isAr) "رُفع إلى الفرع الآمن **`${outcome.branch}`** (${if (outcome.usedAtomicCommit) "commit واحد ذري" else "آمن بدون تعارض"})." else "Pushed cleanly to branch **`${outcome.branch}`** (${if (outcome.usedAtomicCommit) "single atomic commit" else "conflict-safe"})."
+                    }
+                    val compareHint = if (!outcome.compareUrl.isNullOrBlank() &&
+                        !GitHubBranchPolicy.isProtectedMainBranch(outcome.branch, targetRepo.defaultBranch)
+                    ) {
+                        if (isAr) "\n\n[مراجعة التغييرات وفتح Pull Request](${outcome.compareUrl})" else "\n\n[Review changes & open Pull Request](${outcome.compareUrl})"
+                    } else ""
+                    appendGitHubAssistantReply(
+                        text = if (isAr) {
+                            "تم رفع **${outcome.pushedCount} ملفات** من *${project.projectName}* إلى **${outcome.repoFullName}**.\n\n$branchNote$compareHint"
+                        } else {
+                            "Pushed **${outcome.pushedCount} files** from *${project.projectName}* to **${outcome.repoFullName}**.\n\n$branchNote$compareHint"
+                        },
+                        headerTitle = if (isAr) "تم الرفع إلى GitHub" else "Pushed to GitHub",
+                        isArabic = isAr
+                    )
+                    showStatusBanner("Pushed ${outcome.pushedCount} files → ${outcome.repoFullName} (${outcome.branch})")
                     persistConnectorMetadata()
+                }
+            }
+        }
+    }
+
+    private fun appendGitHubAssistantReply(text: String, headerTitle: String, isArabic: Boolean) {
+        val now = System.currentTimeMillis()
+        val replyMsg = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            role = ChatRole.ASSISTANT,
+            text = text,
+            headerTitle = headerTitle,
+            timestampMillis = now,
+            isArabicReply = isArabic,
+            detectedLanguages = detectLanguagesInText(text),
+            replyMode = ReplyMode.CHAT
+        )
+        _uiState.update { state ->
+            if (state.isGhostMode) {
+                state.copy(ghostMessages = state.ghostMessages + replyMsg)
+            } else {
+                val activeId = state.activeSessionId
+                if (activeId != null && state.sessions.any { it.id == activeId }) {
+                    state.copy(
+                        sessions = state.sessions.map { s ->
+                            if (s.id == activeId) s.copy(messages = s.messages + replyMsg, updatedAtMillis = now) else s
+                        }
+                    )
+                } else {
+                    val newId = UUID.randomUUID().toString()
+                    state.copy(
+                        sessions = listOf(
+                            ChatSession(
+                                id = newId,
+                                title = headerTitle,
+                                messages = listOf(replyMsg),
+                                updatedAtMillis = now,
+                                isGhost = false,
+                                activeConnectorIds = state.draftConnectorIds + WorkspaceConnector.GITHUB.id
+                            )
+                        ) + state.sessions,
+                        activeSessionId = newId,
+                        draftConnectorIds = emptySet()
+                    )
                 }
             }
         }
@@ -1158,10 +1780,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val item = _uiState.value.connectorsState.customConnectors.firstOrNull { it.id == connectorId } ?: return
         val toolsList = item.tools.take(8).joinToString(", ") { it.name }.ifBlank { "none listed yet" }
         val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
-        val prompt = if (isAr) {
-            "استخدم الرابط المخصص '${item.name}' (${item.runtime.label}، ${item.protocol.label}) المتاح بالأدوات: $toolsList لمساعدتي في إدارة تطبيقي."
-        } else {
-            "Help me work with my custom ${item.runtime.label} connector '${item.name}' (${item.protocol.label}). Available tools: $toolsList."
+        val prompt = buildString {
+            append("Help me work with my custom ${item.runtime.label} connector '${item.name}' (${item.protocol.label}). Available tools: $toolsList.")
+            if (isAr) append(" Reply in Arabic.")
         }
         sendConnectorPromptToChat(ConnectorHubTab.CUSTOM, prompt)
     }
@@ -1492,20 +2113,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun askAiToBuildWebsiteMcp(siteName: String, goal: String) {
         val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
-        val cleanName = siteName.trim().ifBlank { if (isAr) "موقعي" else "my website" }
+        val cleanName = siteName.trim().ifBlank { "my website" }
         val cleanGoal = goal.trim()
-        val prompt = if (isAr) {
-            buildString {
-                append("ابنِ موقع ويب كاملاً باسم \"$cleanName\" مع خادم MCP مدمج (/mcp) على Cloudflare Workers ")
-                append("يدعم المصادقة عبر Bearer Token وأدوات تعديل العنوان والأقسام والصفحات مباشرة من الذكاء الاصطناعي.")
-                if (cleanGoal.isNotEmpty()) append("\nالهدف: $cleanGoal")
-            }
-        } else {
-            buildString {
-                append("Build a complete website named \"$cleanName\" with a built-in Cloudflare Worker MCP server (`/mcp`) ")
-                append("protected by Bearer token auth and tools to inspect and update hero, sections, and pages directly from AI.")
-                if (cleanGoal.isNotEmpty()) append("\nGoal: $cleanGoal")
-            }
+        val prompt = buildString {
+            append("Build a complete website named \"$cleanName\" with a built-in Cloudflare Worker MCP server (`/mcp`) ")
+            append("protected by Bearer token auth and tools to inspect and update hero, sections, and pages directly from AI.")
+            if (cleanGoal.isNotEmpty()) append("\nGoal: $cleanGoal")
+            if (isAr) append(" Reply in Arabic.")
         }
         mutateActiveConnectors { it + WorkspaceConnector.WEBSITE_MCP.id }
         _uiState.update {
@@ -1693,18 +2307,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun manageWebsiteInChat(site: WebsiteMcpSite) {
         val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
-<<<<<<< HEAD
-        val toolList = site.tools.take(10).joinToString(", ") { it.name }.ifBlank { "get_site_content" }
-        val prompt = if (isAr) {
-            "ساعدني في إدارة موقعي \"${site.name}\" (${site.mcpEndpointUrl}). الأدوات المتاحة عبر MCP: $toolList. اقترح تحديثات واضحة للقسم الرئيسي والمحتوى."
-        } else {
-            "Help me manage my website \"${site.name}\" (${site.mcpEndpointUrl}). Available MCP tools: $toolList. Suggest updates and exact tool inputs."
-=======
-        val prompt = if (isAr) {
-            "أريد إدارة موقعي \"${site.name}\" بالذكاء الاصطناعي. اعرض لي محتواه الحالي أولاً ثم اسألني ماذا أريد تغييره."
-        } else {
-            "I want to manage my website \"${site.name}\" with AI. Show me its current content first, then ask what I want to change."
->>>>>>> 953ed56 (Update project with latest changes)
+        val prompt = buildString {
+            append("I want to manage my website \"${site.name}\" with AI. Show me its current content first, then ask what I want to change.")
+            if (isAr) append(" Reply in Arabic.")
         }
         mutateActiveConnectors { it + WorkspaceConnector.WEBSITE_MCP.id }
         _uiState.update {
@@ -1868,8 +2473,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.isSyncingDriveMessageId != null) return
         val project = _uiState.value.activeMessages.firstOrNull { it.id == messageId }?.devProject ?: return
         val isAr = project.isArabic || _uiState.value.preferences.language == AppLanguage.ARABIC
-        ensureGoogleWorkspaceAuthorized(silentOnly = false) { token ->
-            syncProjectWithToken(messageId = messageId, project = project, accessToken = token, showSuccessBanner = true, isAr = isAr)
+        ensureGoogleWorkspaceAuthorized(
+            scope = WorkspaceAuthScope.DRIVE_ONLY,
+            silentOnly = false
+        ) { token ->
+            syncProjectWithToken(
+                messageId = messageId,
+                project = project,
+                accessToken = token,
+                showSuccessBanner = true,
+                isAr = isAr,
+                allowReauthRetry = true
+            )
         }
     }
 
@@ -1878,7 +2493,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         project: com.example.model.DevAgentProject,
         accessToken: String,
         showSuccessBanner: Boolean,
-        isAr: Boolean
+        isAr: Boolean,
+        allowReauthRetry: Boolean = true
     ) {
         _uiState.update { it.copy(isSyncingDriveMessageId = messageId) }
         try {
@@ -1911,6 +2527,40 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: GoogleWorkspaceHttpException) {
+            AppLog.w("ChatViewModel", "Google Drive sync HTTP ${e.status}")
+            if (e.status == 401 && allowReauthRetry) {
+                GoogleWorkspaceAuthManager.invalidateScope(WorkspaceAuthScope.DRIVE_ONLY)
+                if (showSuccessBanner) {
+                    ensureGoogleWorkspaceAuthorized(
+                        scope = WorkspaceAuthScope.DRIVE_ONLY,
+                        silentOnly = false
+                    ) { freshToken ->
+                        syncProjectWithToken(
+                            messageId = messageId,
+                            project = project,
+                            accessToken = freshToken,
+                            showSuccessBanner = true,
+                            isAr = isAr,
+                            allowReauthRetry = false
+                        )
+                    }
+                    return
+                }
+            }
+            if (showSuccessBanner) {
+                _uiState.update {
+                    it.copy(
+                        statusBannerMessage = if (isAr) {
+                            "تعذّرت مزامنة Google Drive: ${e.localizedMessage ?: "HTTP ${e.status}"}"
+                        } else {
+                            "Google Drive sync failed: ${e.localizedMessage ?: "HTTP ${e.status}"}"
+                        }
+                    )
+                }
+            }
         } catch (e: Exception) {
             AppLog.w("ChatViewModel", "Google Drive sync failed: ${e.javaClass.simpleName}")
             if (showSuccessBanner) {
@@ -1933,6 +2583,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun runDevFileOnColabMcp(messageId: String, filePath: String? = null) {
         if (_uiState.value.isRunningColabMessageId != null) return
+        runDevFileOnColabMcpInternal(messageId = messageId, filePath = filePath, allowReauthRetry = true)
+    }
+
+    private fun runDevFileOnColabMcpInternal(
+        messageId: String,
+        filePath: String?,
+        allowReauthRetry: Boolean
+    ) {
         val project = _uiState.value.activeMessages.firstOrNull { it.id == messageId }?.devProject ?: return
         val isAr = project.isArabic || _uiState.value.preferences.language == AppLanguage.ARABIC
         val targetFile = project.files.firstOrNull { it.path == (filePath ?: project.selectedFilePath) }
@@ -1945,7 +2603,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val pythonSource = NotebookFormatConverter.extractRunnablePython(targetFile.path, targetFile.content)
         val accelerator = _uiState.value.colabAccelerator
 
-        ensureGoogleWorkspaceAuthorized(silentOnly = false) { token ->
+        ensureGoogleWorkspaceAuthorized(
+            scope = WorkspaceAuthScope.COLAB_ONLY,
+            silentOnly = false
+        ) { token ->
             _uiState.update { it.copy(isRunningColabMessageId = messageId) }
             try {
                 val execResult = colabMcpClient.executePython(
@@ -1976,6 +2637,40 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             if (isAr) "أعاد Colab MCP خطأ أثناء التنفيذ"
                             else "Colab MCP reported an execution error"
+                        }
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: GoogleWorkspaceHttpException) {
+                AppLog.w("ChatViewModel", "Colab MCP HTTP ${e.status}")
+                if (e.status == 401 && allowReauthRetry) {
+                    GoogleWorkspaceAuthManager.invalidateScope(WorkspaceAuthScope.COLAB_ONLY)
+                    runDevFileOnColabMcpInternal(
+                        messageId = messageId,
+                        filePath = filePath,
+                        allowReauthRetry = false
+                    )
+                    return@ensureGoogleWorkspaceAuthorized
+                }
+                val errText = e.localizedMessage ?: "Colab MCP HTTP ${e.status}"
+                mutateMessage(messageId) { msg ->
+                    val p = msg.devProject ?: return@mutateMessage msg
+                    msg.copy(
+                        devProject = p.copy(
+                            lastExecutionError = errText,
+                            lastExecutedAtMillis = System.currentTimeMillis(),
+                            runtimeSpecLabel = "Colab MCP ($accelerator)",
+                            runLogs = (p.runLogs + "[colab-mcp] Failed: $errText").takeLast(12)
+                        )
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        statusBannerMessage = if (isAr) {
+                            "تعذّر التشغيل عبر Colab MCP: $errText"
+                        } else {
+                            "Colab MCP error: $errText"
                         }
                     )
                 }
@@ -2388,17 +3083,28 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (state.isGenerating) return
         val messages = state.activeMessages
-        if (messages.lastOrNull()?.takeIf { it.isFailed }?.id != messageId) return
-        val userMessage = messages.lastOrNull { it.role == ChatRole.USER } ?: return
-        val options = turnOptions.remove(messageId) ?: return
+        val targetIndex = messages.indexOfFirst { it.id == messageId && it.role == ChatRole.ASSISTANT }
+        if (targetIndex < 0) return
+        val targetMessage = messages[targetIndex]
+        val userMessage = messages.subList(0, targetIndex).lastOrNull { it.role == ChatRole.USER } ?: return
+        val options = turnOptions.remove(messageId) ?: TurnOptions(
+            thinking = targetMessage.wasThinkingMode || state.isThinkingEnabled,
+            agent = targetMessage.replyMode == ReplyMode.DEV_AGENT || state.isAgentModeEnabled,
+            createImage = targetMessage.replyMode == ReplyMode.IMAGE_GEN || state.isCreateImageMode,
+            mode = targetMessage.replyMode,
+            isVoiceTurn = false
+        )
+        // Drop the assistant reply being retried (and anything after it if retrying an earlier turn)
+        val userIndex = messages.indexOfFirst { it.id == userMessage.id }
+        val keepMessages = if (userIndex >= 0) messages.subList(0, userIndex + 1) else messages.filterNot { it.id == messageId }
         _uiState.update { current ->
             if (current.isGhostMode) {
-                current.copy(ghostMessages = current.ghostMessages.filterNot { it.id == messageId })
+                current.copy(ghostMessages = keepMessages)
             } else {
                 current.copy(
                     sessions = current.sessions.map { s ->
                         if (s.id == current.activeSessionId) {
-                            s.copy(messages = s.messages.filterNot { it.id == messageId })
+                            s.copy(messages = keepMessages)
                         } else s
                     }
                 )
@@ -2417,6 +3123,59 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    /**
+     * Edits a previously sent user message in-place, trims replies after it so the conversation
+     * stays coherent, and immediately re-sends the updated prompt with its original attachments.
+     */
+    fun editAndResendUserMessage(userMessageId: String, newText: String) {
+        val trimmed = newText.trim()
+        val state = _uiState.value
+        if (state.isGenerating) return
+        val messages = state.activeMessages
+        val userIndex = messages.indexOfFirst { it.id == userMessageId && it.role == ChatRole.USER }
+        if (userIndex < 0) return
+        val original = messages[userIndex]
+        if (trimmed.isEmpty() && original.allImageUris.isEmpty() && original.attachedFiles.isEmpty()) return
+
+        val updatedUserMessage = original.copy(
+            text = trimmed,
+            timestampMillis = System.currentTimeMillis(),
+            detectedLanguages = detectLanguagesInText(trimmed)
+        )
+        val trimmedHistory = messages.subList(0, userIndex) + updatedUserMessage
+        _uiState.update { current ->
+            if (current.isGhostMode) {
+                current.copy(ghostMessages = trimmedHistory)
+            } else {
+                current.copy(
+                    sessions = current.sessions.map { s ->
+                        if (s.id == current.activeSessionId) {
+                            s.copy(messages = trimmedHistory, updatedAtMillis = updatedUserMessage.timestampMillis)
+                        } else s
+                    }
+                )
+            }
+        }
+        val options = TurnOptions(
+            thinking = state.isThinkingEnabled,
+            agent = state.isAgentModeEnabled || original.replyMode == ReplyMode.DEV_AGENT,
+            createImage = state.isCreateImageMode || original.replyMode == ReplyMode.IMAGE_GEN,
+            mode = original.replyMode,
+            isVoiceTurn = false
+        )
+        sendMessageInternal(
+            text = trimmed,
+            imageUris = original.allImageUris,
+            attachedFiles = original.attachedFiles,
+            modeOverride = original.replyMode,
+            isVoiceTurn = false,
+            onReplyReady = null,
+            clearComposer = false,
+            retryOf = updatedUserMessage,
+            retryOptions = options
+        )
+    }
+
     fun sendQuickModeSample(mode: ReplyMode, prompt: String) {
         if (_uiState.value.isGenerating) return
         _uiState.update { it.copy(replyMode = mode) }
@@ -2431,23 +3190,64 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopGenerating() {
         val activeStreamId = _uiState.value.streamingMessageId
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val stoppedNote = if (isAr) "تم إيقاف الرد." else "Generation stopped."
         replyJob?.cancel()
         replyJob = null
+        GenerationKeepAliveService.onStopRequested = null
+        GenerationKeepAliveService.stop(getApplication())
         _uiState.update { state ->
             val clearLive: (ChatMessage) -> ChatMessage = { msg ->
-                if (msg.id == activeStreamId && msg.liveEditingStep != null) {
+                if (msg.id == activeStreamId) {
+                    val preserved = msg.text.trimEnd()
+                    val nextText = if (preserved.isNotEmpty()) {
+                        preserved
+                    } else {
+                        "> [!NOTE]\n> $stoppedNote"
+                    }
+                    msg.copy(
+                        text = nextText,
+                        liveEditingStep = null,
+                        isFailed = true
+                    )
+                } else if (msg.liveEditingStep != null) {
                     msg.copy(liveEditingStep = null)
                 } else {
                     msg
                 }
             }
+            val nextGhost = state.ghostMessages.map(clearLive)
+            val nextSessions = state.sessions.map { s ->
+                if (s.id == state.activeSessionId) s.copy(messages = s.messages.map(clearLive)) else s
+            }
+            // If generation stopped before any assistant bubble was inserted, insert a retryable stopped bubble
+            val hadAssistantBubble = activeStreamId != null && (
+                (state.isGhostMode && nextGhost.any { it.id == activeStreamId }) ||
+                    (!state.isGhostMode && nextSessions.firstOrNull { it.id == state.activeSessionId }?.messages?.any { it.id == activeStreamId } == true)
+                )
+            val fallbackStopped = if (!hadAssistantBubble && state.isGenerating) {
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    role = ChatRole.ASSISTANT,
+                    text = "> [!NOTE]\n> $stoppedNote",
+                    headerTitle = if (isAr) "تم الإيقاف" else "Stopped",
+                    timestampMillis = System.currentTimeMillis(),
+                    isArabicReply = isAr,
+                    isFailed = true
+                )
+            } else null
+
             state.copy(
-                ghostMessages = state.ghostMessages.map(clearLive),
-                sessions = state.sessions.map { s ->
-                    if (s.id == state.activeSessionId) s.copy(messages = s.messages.map(clearLive)) else s
-                },
+                ghostMessages = if (state.isGhostMode && fallbackStopped != null) nextGhost + fallbackStopped else nextGhost,
+                sessions = if (!state.isGhostMode && fallbackStopped != null) {
+                    nextSessions.map { s ->
+                        if (s.id == state.activeSessionId) s.copy(messages = s.messages + fallbackStopped) else s
+                    }
+                } else nextSessions,
                 isGenerating = false,
-                streamingMessageId = null
+                streamingMessageId = null,
+                browserActivity = null,
+                liveProgress = null
             )
         }
     }
@@ -2468,16 +3268,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun sendVoiceTranscript(transcript: String, onReplyReady: ((ChatMessage) -> Unit)? = null) {
+    fun sendVoiceTranscript(
+        transcript: String,
+        onVoiceStreamDelta: ((String) -> Unit)? = null,
+        onReplyReady: ((ChatMessage) -> Unit)? = null,
+        onVoiceTurnFailed: ((String) -> Unit)? = null
+    ) {
         val trimmed = transcript.trim()
-        if (trimmed.isEmpty() || _uiState.value.isGenerating) return
+        if (trimmed.isEmpty() || _uiState.value.isGenerating) {
+            onVoiceTurnFailed?.invoke("")
+            return
+        }
         sendMessageInternal(
             text = trimmed,
             imageUris = emptyList(),
             attachedFiles = emptyList(),
             modeOverride = null,
             isVoiceTurn = true,
-            onReplyReady = onReplyReady
+            onReplyReady = onReplyReady,
+            onVoiceStreamDelta = onVoiceStreamDelta,
+            onVoiceTurnFailed = onVoiceTurnFailed
         )
     }
 
@@ -2488,35 +3298,282 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         modeOverride: ReplyMode?,
         isVoiceTurn: Boolean = false,
         onReplyReady: ((ChatMessage) -> Unit)?,
+        onVoiceStreamDelta: ((String) -> Unit)? = null,
+        onVoiceTurnFailed: ((String) -> Unit)? = null,
         clearComposer: Boolean = !isVoiceTurn,
         retryOf: ChatMessage? = null,
-        retryOptions: TurnOptions? = null
+        retryOptions: TurnOptions? = null,
+        skipColabAuthPrompt: Boolean = false
     ) {
         val currentState = _uiState.value
         val prefs = currentState.preferences
         val isGhost = currentState.isGhostMode ||
             (retryOf == null && isVoiceTurn && prefs.dontShareVoiceConversations)
-        val thinkingActive = retryOptions?.thinking ?: currentState.isThinkingEnabled
-        val agentActive = retryOptions?.agent ?: currentState.isAgentModeEnabled
         val createImageActive = retryOptions?.createImage ?: currentState.isCreateImageMode
-        val activeMode = modeOverride ?: currentState.replyMode
+        // Greetings and "just give me the zip" skip Agent / Thinking for this turn only.
+        val isSimpleTurn = !createImageActive && imageUris.isEmpty() && attachedFiles.isEmpty() &&
+            (com.example.data.RequestIntent.isSmallTalk(text) || com.example.data.RequestIntent.isZipOnly(text))
+        val thinkingActive = !isSimpleTurn && (retryOptions?.thinking ?: currentState.isThinkingEnabled)
+        val agentActive = !isSimpleTurn && (retryOptions?.agent ?: currentState.isAgentModeEnabled)
+        val activeMode = if (isSimpleTurn) ReplyMode.CHAT else modeOverride ?: currentState.replyMode
         if (retryOf == null && dailyLimitReached(activeMode, isVoiceTurn, createImageActive)) {
             val isAr = prefs.language == AppLanguage.ARABIC
+            val limitMsg = if (isAr) {
+                "وصلت للحد اليومي لخطتك. يتجدد غداً أو رقِّ خطتك."
+            } else {
+                "Daily limit reached. Resets tomorrow, or upgrade your plan."
+            }
             android.widget.Toast.makeText(
                 getApplication(),
-                if (isAr) "وصلت للحد اليومي لخطتك. يتجدد غداً أو رقِّ خطتك." else "Daily limit reached. Resets tomorrow, or upgrade your plan.",
+                limitMsg,
                 android.widget.Toast.LENGTH_LONG
             ).show()
+            if (isVoiceTurn) {
+                onVoiceTurnFailed?.invoke(limitMsg)
+            }
             return
         }
-        val connectorDisplayNames = currentState.activeConnectors.map { connector ->
+        // Auto-activate Google Colab MCP and request OAuth consent cleanly if the user asks to
+        // connect or run code on Colab in this conversation, then automatically resume the turn.
+        if (retryOf == null && !skipColabAuthPrompt && text.isNotBlank() &&
+            ColabMcpIntentHelper.requestsColabAction(text) &&
+            !text.contains("disconnect", ignoreCase = true) &&
+            !text.contains("افصل")
+        ) {
+            if (WorkspaceConnector.COLAB_MCP !in currentState.activeConnectors) {
+                mutateActiveConnectors { it + WorkspaceConnector.COLAB_MCP.id }
+            }
+            if (GoogleWorkspaceAuthManager.getValidCachedColabToken() == null) {
+                val isArColab = prefs.language == AppLanguage.ARABIC || containsArabic(text)
+                _uiState.update {
+                    it.copy(
+                        statusBannerMessage = if (isArColab) {
+                            "وافق على صلاحية Google Colab MCP ليتصل الذكاء ويشغّل الكود…"
+                        } else {
+                            "Approve Google Colab MCP access so the AI can connect and run your code…"
+                        }
+                    )
+                }
+                val resumeTurn: () -> Unit = {
+                    sendMessageInternal(
+                        text = text,
+                        imageUris = imageUris,
+                        attachedFiles = attachedFiles,
+                        modeOverride = modeOverride,
+                        isVoiceTurn = isVoiceTurn,
+                        onReplyReady = onReplyReady,
+                        onVoiceStreamDelta = onVoiceStreamDelta,
+                        onVoiceTurnFailed = onVoiceTurnFailed,
+                        clearComposer = clearComposer,
+                        retryOf = retryOf,
+                        retryOptions = retryOptions,
+                        skipColabAuthPrompt = true
+                    )
+                }
+                ensureGoogleWorkspaceAuthorized(
+                    scope = WorkspaceAuthScope.COLAB_ONLY,
+                    silentOnly = false,
+                    onUnavailable = { resumeTurn() }
+                ) {
+                    resumeTurn()
+                }
+                return
+            }
+        }
+
+        // Handle natural-language GitHub smart flow (PAT prompt, repo switch, safe branch push)
+        if (retryOf == null && text.isNotBlank()) {
+            val isArCmd = prefs.language == AppLanguage.ARABIC || containsArabic(text)
+            val explicitMain = GitHubBranchPolicy.explicitlyRequestsMainBranch(text)
+            val latestDevMsg = currentState.activeMessages.lastOrNull { it.devProject != null }
+            val wantsRepoChange = GitHubBranchPolicy.requestsRepoChange(text)
+            val wantsPush = GitHubBranchPolicy.requestsGitHubPush(text)
+
+            if (wantsRepoChange && currentState.connectorsState.isGitHubConnected) {
+                openGitHubTargetPicker(
+                    pendingPushMessageId = if (wantsPush) latestDevMsg?.id else null,
+                    allowMain = explicitMain
+                )
+                val reply = if (isArCmd) {
+                    "افتح اختيار المستودع الآن لتحديد مستودع **موجود** أو **جديد** وفرع الرفع الآمن."
+                } else {
+                    "Opening the repository picker so you can choose an **existing** or **new** repo and safe branch."
+                }
+                appendGitHubAssistantReply(reply, if (isArCmd) "تغيير المستودع" else "Switch repo", isArCmd)
+                _uiState.update {
+                    it.copy(
+                        inputText = if (clearComposer) "" else it.inputText,
+                        pendingImageUri = if (clearComposer) null else it.pendingImageUri,
+                        pendingImageUris = if (clearComposer) emptyList() else it.pendingImageUris,
+                        pendingFiles = if (clearComposer) emptyList() else it.pendingFiles
+                    )
+                }
+                return
+            }
+
+            if (wantsPush && latestDevMsg != null) {
+                _uiState.update {
+                    it.copy(
+                        inputText = if (clearComposer) "" else it.inputText,
+                        pendingImageUri = if (clearComposer) null else it.pendingImageUri,
+                        pendingImageUris = if (clearComposer) emptyList() else it.pendingImageUris,
+                        pendingFiles = if (clearComposer) emptyList() else it.pendingFiles
+                    )
+                }
+                pushDevProjectToGitHub(
+                    messageId = latestDevMsg.id,
+                    explicitBranch = null,
+                    allowMain = explicitMain
+                )
+                return
+            }
+        }
+
+        // Handle natural-language connect/disconnect requests immediately right on screen
+        val connectorCommand = if (retryOf == null && text.isNotBlank()) {
+            ConnectorIntentParser.parse(text)
+        } else {
+            null
+        }
+        if (connectorCommand != null) {
+            val isGitHubConnect = connectorCommand.action == ConnectorAction.CONNECT &&
+                WorkspaceConnector.GITHUB in connectorCommand.connectors
+            val ghAlreadyConnected = _uiState.value.connectorsState.isGitHubConnected
+            applyConnectorCommand(
+                connectorCommand,
+                openSheet = connectorCommand.isStandalone && !isGitHubConnect
+            )
+            if (connectorCommand.isStandalone) {
+                val isAr = prefs.language == AppLanguage.ARABIC || containsArabic(text)
+                val names = connectorCommand.connectors.joinToString(", ") {
+                    ConnectorIntentParser.displayName(it, isAr)
+                }
+                val isConnect = connectorCommand.action == ConnectorAction.CONNECT
+                val replyBody = when {
+                    isGitHubConnect && !ghAlreadyConnected && isAr ->
+                        "أدخل **رمز الوصول الشخصي (PAT)** في النافذة الظاهرة لربط GitHub بأمان. يُحفظ في الذاكرة فقط، وبعد الاتصال يمكنك اختيار مستودع **جديد** أو **موجود** (والرفع دائماً على فرع آمن غير `main`)."
+                    isGitHubConnect && !ghAlreadyConnected ->
+                        "Paste your **GitHub Personal Access Token (PAT)** in the prompt to connect safely. It stays in memory only — once connected, I'll let you pick a **new** or **existing** repo (and remember it for future pushes on a safe branch, never `main`)."
+                    isGitHubConnect && ghAlreadyConnected -> {
+                        val repo = _uiState.value.connectorsState.selectedGitHubRepo
+                        val branch = _uiState.value.connectorsState.selectedGitHubBranch
+                            .ifBlank { repo?.let { "dune/${GitHubBranchPolicy.slugifyForBranch(it.name)}" } ?: "dune/changes" }
+                        if (repo != null) {
+                            if (isAr) "حساب **GitHub (@${_uiState.value.connectorsState.gitHubUsername})** متصل بالفعل ويستخدم **${repo.fullName}** على الفرع **`$branch`**. قل «غيّر المستودع» إذا أردت اختيار مستودع آخر."
+                            else "**GitHub (@${_uiState.value.connectorsState.gitHubUsername})** is already connected using **${repo.fullName}** on safe branch **`$branch`**. Say *switch repo* anytime to change it."
+                        } else {
+                            openGitHubTargetPicker()
+                            if (isAr) "حساب GitHub متصل. اختر الآن مستودعاً جديداً أو موجوداً." else "GitHub is connected. Pick a new or existing repository in the dialog."
+                        }
+                    }
+                    isConnect && isAr -> "تم ربط **$names** على الشاشة في هذه المحادثة."
+                    isConnect -> "Connected **$names** on screen for this chat."
+                    isAr -> "تم فصل **$names** على الشاشة في هذه المحادثة."
+                    else -> "Disconnected **$names** on screen for this chat."
+                }
+                val nowCmd = System.currentTimeMillis()
+                val userMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    role = ChatRole.USER,
+                    text = text,
+                    imageUri = imageUris.firstOrNull(),
+                    imageUris = imageUris,
+                    attachedFiles = attachedFiles,
+                    timestampMillis = nowCmd,
+                    detectedLanguages = detectLanguagesInText(text),
+                    replyMode = ReplyMode.CHAT
+                )
+                val replyMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    role = ChatRole.ASSISTANT,
+                    text = replyBody,
+                    headerTitle = if (isAr) {
+                        if (isConnect) "تم الربط" else "تم الفصل"
+                    } else {
+                        if (isConnect) "Connected" else "Disconnected"
+                    },
+                    timestampMillis = nowCmd + 1L,
+                    isArabicReply = isAr,
+                    detectedLanguages = detectLanguagesInText(replyBody),
+                    replyMode = ReplyMode.CHAT
+                )
+                if (isGhost) {
+                    _uiState.update { state ->
+                        state.copy(
+                            isGhostMode = true,
+                            ghostMessages = state.ghostMessages + userMsg + replyMsg,
+                            inputText = if (clearComposer) "" else state.inputText,
+                            pendingImageUri = if (clearComposer) null else state.pendingImageUri,
+                            pendingImageUris = if (clearComposer) emptyList() else state.pendingImageUris,
+                            pendingFiles = if (clearComposer) emptyList() else state.pendingFiles
+                        )
+                    }
+                } else {
+                    val existingId = currentState.activeSessionId
+                    if (existingId != null && currentState.sessions.any { it.id == existingId }) {
+                        _uiState.update { state ->
+                            state.copy(
+                                sessions = state.sessions.map { s ->
+                                    if (s.id == existingId) {
+                                        s.copy(
+                                            messages = s.messages + userMsg + replyMsg,
+                                            updatedAtMillis = nowCmd
+                                        )
+                                    } else s
+                                },
+                                inputText = if (clearComposer) "" else state.inputText,
+                                pendingImageUri = if (clearComposer) null else state.pendingImageUri,
+                                pendingImageUris = if (clearComposer) emptyList() else state.pendingImageUris,
+                                pendingFiles = if (clearComposer) emptyList() else state.pendingFiles
+                            )
+                        }
+                    } else {
+                        val newId = UUID.randomUUID().toString()
+                        val newSession = ChatSession(
+                            id = newId,
+                            title = buildSessionTitle(text, false, false, prefs.language),
+                            messages = listOf(userMsg, replyMsg),
+                            updatedAtMillis = nowCmd,
+                            isGhost = false,
+                            activeConnectorIds = _uiState.value.draftConnectorIds
+                        )
+                        _uiState.update { state ->
+                            state.copy(
+                                sessions = listOf(newSession) + state.sessions,
+                                activeSessionId = newId,
+                                draftConnectorIds = emptySet(),
+                                inputText = if (clearComposer) "" else state.inputText,
+                                pendingImageUri = if (clearComposer) null else state.pendingImageUri,
+                                pendingImageUris = if (clearComposer) emptyList() else state.pendingImageUris,
+                                pendingFiles = if (clearComposer) emptyList() else state.pendingFiles
+                            )
+                        }
+                    }
+                }
+                onReplyReady?.invoke(replyMsg)
+                return
+            }
+        }
+        val latestState = _uiState.value
+        val connectorDisplayNames = latestState.activeConnectors.map { connector ->
             when (connector) {
                 WorkspaceConnector.FIREBASE -> "Firebase"
                 WorkspaceConnector.SHEETS -> "Google Sheets"
                 WorkspaceConnector.MAPS -> "Google Maps"
                 WorkspaceConnector.DRIVE -> "Google Drive"
                 WorkspaceConnector.COLAB_MCP -> "Google Colab MCP"
-                WorkspaceConnector.GITHUB -> "GitHub"
+                WorkspaceConnector.GITHUB -> {
+                    val c = currentState.connectorsState
+                    val repo = c.selectedGitHubRepo
+                    if (c.isGitHubConnected && repo != null) {
+                        val branch = c.selectedGitHubBranch.ifBlank {
+                            "dune/${GitHubBranchPolicy.slugifyForBranch(repo.name)}"
+                        }
+                        "GitHub (connected as @${c.gitHubUsername}, remembered repo: ${repo.fullName}, safe target branch: $branch, default branch '${repo.defaultBranch}' is protected)"
+                    } else {
+                        "GitHub"
+                    }
+                }
                 WorkspaceConnector.GMAIL -> "Gmail"
                 WorkspaceConnector.DOCS -> "Google Docs"
                 WorkspaceConnector.WEBSITE_MCP -> "Website MCP"
@@ -2635,8 +3692,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             TurnOptions(thinkingActive, agentActive, createImageActive, activeMode, isVoiceTurn)
         var insertedLiveBubble = false
 
+        var inlineGmailWidget: GmailInboxWidgetData? = null
+
         fun upsertLiveStreamText(accumulated: String) {
             if (accumulated.isEmpty()) return
+            if (isVoiceTurn) {
+                onVoiceStreamDelta?.invoke(accumulated)
+            }
             val ts = System.currentTimeMillis()
             val liveIsArabic = containsArabic(accumulated) || containsArabic(text)
             _uiState.update { state ->
@@ -2654,7 +3716,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         isArabicReply = liveIsArabic,
                         detectedLanguages = detectLanguagesInText(accumulated),
                         wasThinkingMode = thinkingActive,
-                        replyMode = activeMode
+                        replyMode = activeMode,
+                        gmailInboxWidget = inlineGmailWidget
                     )
                     if (isGhost) {
                         state.copy(
@@ -2673,7 +3736,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 } else {
                     val patch: (ChatMessage) -> ChatMessage = { msg ->
-                        if (msg.id == assistantMsgId) msg.copy(text = accumulated, isArabicReply = liveIsArabic) else msg
+                        if (msg.id == assistantMsgId) {
+                            msg.copy(
+                                text = accumulated,
+                                isArabicReply = liveIsArabic,
+                                gmailInboxWidget = inlineGmailWidget ?: msg.gmailInboxWidget
+                            )
+                        } else msg
                     }
                     if (isGhost) {
                         state.copy(ghostMessages = state.ghostMessages.map(patch))
@@ -2690,7 +3759,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
         // When the Website MCP connector is on, the chat model may manage the connected websites
         // through their MCP tools (destructive tools are never exposed to it).
-        val websiteMcpAgent = if (WorkspaceConnector.WEBSITE_MCP in currentState.activeConnectors) {
+        val websiteMcpAgent = if (WorkspaceConnector.WEBSITE_MCP in latestState.activeConnectors) {
             currentState.aiTaskState.connectedWebsites
                 .takeIf { it.isNotEmpty() }
                 ?.let { sites ->
@@ -2714,11 +3783,121 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             null
         }
 
+        // When Google Colab MCP is enabled on this chat or requested in the prompt, expose live
+        // Colab MCP tools to Gemini so it can connect, list runtimes, and execute real Python code.
+        val colabMcpAgent = if (
+            WorkspaceConnector.COLAB_MCP in latestState.activeConnectors ||
+            ColabMcpIntentHelper.requestsColabAction(text)
+        ) {
+            ColabMcpAgentContext(
+                client = colabMcpClient,
+                preferredAccelerator = latestState.colabAccelerator,
+                tokenProvider = { forceRefresh ->
+                    if (!forceRefresh) {
+                        GoogleWorkspaceAuthManager.getValidCachedColabToken()
+                    } else {
+                        when (
+                            val outcome = GoogleWorkspaceAuthManager.requestForScope(
+                                context = getApplication(),
+                                scope = WorkspaceAuthScope.COLAB_ONLY,
+                                forceRefresh = true
+                            )
+                        ) {
+                            is WorkspaceAuthOutcome.Authorized -> outcome.accessToken
+                            else -> null
+                        }
+                    }
+                },
+                onAuthExpired = {
+                    GoogleWorkspaceAuthManager.invalidateScope(WorkspaceAuthScope.COLAB_ONLY)
+                },
+                onToolRun = { run ->
+                    val statusTag = if (run.success) "OK" else "Error"
+                    _uiState.update {
+                        it.copy(
+                            statusBannerMessage = "Colab MCP · ${run.runtimeLabel} (${run.durationMs}ms · $statusTag)"
+                        )
+                    }
+                }
+            )
+        } else {
+            null
+        }
+
+        val wantsGmailInbox = isEmailInboxQuery(text) && (
+            WorkspaceConnector.GMAIL in latestState.activeConnectors ||
+                currentState.aiTaskState.isGoogleTaskAuthorized
+            )
+
         replyJob?.cancel()
+        val isArStart = containsArabic(text) || prefs.language == AppLanguage.ARABIC
+        GenerationKeepAliveService.onStopRequested = { stopGenerating() }
+        GenerationKeepAliveService.start(
+            context = getApplication(),
+            isArabic = isArStart
+        )
         replyJob = viewModelScope.launch {
             try {
+                var promptForModel = text
+                if (wantsGmailInbox) {
+                    val gmailToken = GoogleWorkspaceAuthManager.getValidCachedTaskToken()
+                    if (gmailToken != null) {
+                        val isArQuery = containsArabic(text) || prefs.language == AppLanguage.ARABIC
+                        val emailsDeferred = async {
+                            try {
+                                workspaceTaskService.listRecentEmails(accessToken = gmailToken, maxResults = 6)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                        val unreadDeferred = async {
+                            try {
+                                workspaceTaskService.getInboxUnreadCount(accessToken = gmailToken)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Exception) {
+                                0
+                            }
+                        }
+                        val emails = emailsDeferred.await()
+                        val unread = unreadDeferred.await()
+                        if (emails != null) {
+                            inlineGmailWidget = GmailInboxWidgetData(
+                                unreadCount = unread,
+                                emails = emails,
+                                isArabic = isArQuery
+                            )
+                            updateAiTaskState { it.copy(recentEmails = emails, isGoogleTaskAuthorized = true) }
+                            val digest = if (emails.isEmpty()) {
+                                "Inbox is currently empty."
+                            } else {
+                                emails.take(6).joinToString("\n") { e ->
+                                    "- From: ${e.from} | Subject: ${e.subject} | Snippet: ${e.snippet.take(140)}"
+                                }
+                            }
+                            promptForModel = buildString {
+                                append(text)
+                                append("\n\n[Live Gmail Inbox Context — Unread: ")
+                                append(unread)
+                                append(". An inline Inbox widget card is already rendered above your reply, so keep your text answer concise and directly helpful.]\n")
+                                append(digest)
+                            }
+                        }
+                    } else if (WorkspaceConnector.GMAIL in latestState.activeConnectors) {
+                        ensureGoogleTasksAuthorized(silentOnly = false)
+                    }
+                }
+
+                val turnBrowserTool = browserController.createTool(
+                    onActivity = { activity ->
+                        _uiState.update { it.copy(browserActivity = activity) }
+                    }
+                )
+                var emittedLiveProgress = false
                 val reply = replyRepository.generateReply(
-                    userText = text,
+                    userText = promptForModel,
                     hasImage = imageUris.isNotEmpty(),
                     imageCount = imageUris.size,
                     imageUris = imageUris,
@@ -2736,8 +3915,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     connectedStorePlatform = prefs.connectedStorePlatform,
                     connectedStoreUrl = prefs.connectedStoreUrl,
                     websiteMcp = websiteMcpAgent,
+                    colabMcp = colabMcpAgent,
+                    browserTool = turnBrowserTool,
                     history = historySnapshot,
-                    onStreamDelta = { accumulated -> upsertLiveStreamText(accumulated) }
+                    onStreamDelta = { accumulated -> upsertLiveStreamText(accumulated) },
+                    onBrowserStatus = { activity ->
+                        _uiState.update { it.copy(browserActivity = activity) }
+                    },
+                    onLiveProgress = { progress ->
+                        if (progress != null) emittedLiveProgress = true
+                        _uiState.update { it.copy(liveProgress = progress) }
+                    }
                 )
                 val replyLangs = reply.detectedLanguages.ifEmpty {
                     detectLanguagesInText(reply.text)
@@ -2757,7 +3945,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     wasThinkingMode = thinkingActive || reply.thinkingNotes != null,
                     thinkingNotes = reply.thinkingNotes,
                     replyMode = reply.replyMode,
-                    liveEditingStep = liveSteps.firstOrNull()
+                    liveEditingStep = liveSteps.firstOrNull(),
+                    gmailInboxWidget = inlineGmailWidget
                 )
 
                 val fullText = reply.text
@@ -2825,8 +4014,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
 
-                    // 1) Stream live file-by-file Dev Agent build steps
-                    if (liveSteps.isNotEmpty()) {
+                    // 1) Replay per-file steps ONLY when live streaming progress did not already run
+                    if (liveSteps.isNotEmpty() && !emittedLiveProgress) {
                         val completed = mutableListOf<String>()
                         liveSteps.forEach { stepLabel ->
                             updateStreamingMessage { msg ->
@@ -2843,6 +4032,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             msg.copy(
                                 liveEditingStep = null,
                                 completedEditSteps = completed.toList()
+                            )
+                        }
+                    } else if (liveSteps.isNotEmpty()) {
+                        updateStreamingMessage { msg ->
+                            msg.copy(
+                                liveEditingStep = null,
+                                completedEditSteps = liveSteps
                             )
                         }
                     }
@@ -2875,7 +4071,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     generatedFiles = reply.generatedFiles,
                     shoppingResults = reply.shoppingResults,
                     sellerListing = reply.sellerListing,
-                    knowledgePanel = reply.knowledgePanel
+                    knowledgePanel = reply.knowledgePanel,
+                    gmailInboxWidget = inlineGmailWidget,
+                    webSources = reply.webSources
                 )
                 val replaceExisting = hasTextToStream || insertedLiveBubble
                 _uiState.update { state ->
@@ -2888,7 +4086,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         state.copy(
                             ghostMessages = nextGhost,
                             isGenerating = false,
-                            streamingMessageId = null
+                            streamingMessageId = null,
+                            browserActivity = null,
+                            liveProgress = null
                         )
                     } else {
                         val updated = state.sessions.map { session ->
@@ -2909,7 +4109,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         state.copy(
                             sessions = updated,
                             isGenerating = false,
-                            streamingMessageId = null
+                            streamingMessageId = null,
+                            browserActivity = null,
+                            liveProgress = null
                         )
                     }
                 }
@@ -2927,7 +4129,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (builtProject != null &&
                     WorkspaceConnector.DRIVE.id in _uiState.value.activeConnectorIds
                 ) {
-                    GoogleWorkspaceAuthManager.getValidCachedToken()?.let { cachedToken ->
+                    GoogleWorkspaceAuthManager.getValidCachedDriveToken()?.let { cachedToken ->
                         viewModelScope.launch {
                             syncProjectWithToken(
                                 messageId = assistantMessage.id,
@@ -2940,6 +4142,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 onReplyReady?.invoke(assistantMessage)
+            } catch (e: PartialStreamException) {
+                AppLog.w("ChatViewModel", "Long stream interrupted after partial output (${e.partialText.length} chars)", e)
+                val isAr = containsArabic(text) || prefs.language == AppLanguage.ARABIC
+                val note = if (isAr) {
+                    "توقف الاتصال أثناء البناء. تم حفظ ما وصل حتى الآن — اضغط إعادة المحاولة."
+                } else {
+                    "Connection interrupted during generation. Partial output was kept — tap Retry to run again."
+                }
+                val preservedText = e.partialText + "\n\n> [!WARNING]\n> $note"
+                publishErrorAssistantMessage(
+                    assistantMsgId = assistantMsgId,
+                    insertedLiveBubble = insertedLiveBubble,
+                    isGhost = isGhost,
+                    targetSessionId = targetSessionId,
+                    isArabic = isAr,
+                    isVoiceTurn = isVoiceTurn,
+                    errorDetail = note,
+                    customBodyOverride = preservedText
+                )
+                if (isVoiceTurn) onVoiceTurnFailed?.invoke(note)
             } catch (e: TimeoutCancellationException) {
                 AppLog.e("ChatViewModel", "Gemini generation timed out after fallback", e)
                 AppAnalytics.errorOccurred(AppError.TIMEOUT)
@@ -2954,6 +4176,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     isVoiceTurn = isVoiceTurn,
                     errorDetail = errText
                 )
+                if (isVoiceTurn) onVoiceTurnFailed?.invoke(errText)
             } catch (e: CancellationException) {
                 _uiState.update { state ->
                     val clearLive: (ChatMessage) -> ChatMessage = { msg ->
@@ -2965,7 +4188,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             if (s.id == state.activeSessionId) s.copy(messages = s.messages.map(clearLive)) else s
                         },
                         isGenerating = false,
-                        streamingMessageId = null
+                        streamingMessageId = null,
+                        browserActivity = null,
+                        liveProgress = null
                     )
                 }
                 throw e
@@ -2986,6 +4211,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     isVoiceTurn = isVoiceTurn,
                     errorDetail = detail
                 )
+                if (isVoiceTurn) onVoiceTurnFailed?.invoke(detail)
+            } finally {
+                if (replyJob?.isActive != true) {
+                    GenerationKeepAliveService.onStopRequested = null
+                    GenerationKeepAliveService.stop(getApplication())
+                }
             }
         }
     }
@@ -2997,10 +4228,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         targetSessionId: String?,
         isArabic: Boolean,
         isVoiceTurn: Boolean,
-        errorDetail: String
+        errorDetail: String,
+        customBodyOverride: String? = null
     ) {
         val ts = System.currentTimeMillis()
-        val formatted = if (isArabic) {
+        val formatted = customBodyOverride ?: if (isArabic) {
             "> [!WARNING]\n> **تعذّر إكمال الطلب**\n>\n> $errorDetail"
         } else {
             "> [!WARNING]\n> **Request failed**\n>\n> $errorDetail"
@@ -3032,6 +4264,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     ghostMessages = msgs,
                     isGenerating = false,
                     streamingMessageId = null,
+                    browserActivity = null,
+                    liveProgress = null,
                     voiceState = nextVoice,
                     statusBannerMessage = errorDetail
                 )
@@ -3049,6 +4283,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     },
                     isGenerating = false,
                     streamingMessageId = null,
+                    browserActivity = null,
+                    liveProgress = null,
                     voiceState = nextVoice,
                     statusBannerMessage = errorDetail
                 )
@@ -3212,15 +4448,39 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setVoicePace(pace: com.example.model.VoicePace) {
+        viewModelScope.launch {
+            preferencesRepository.setVoicePace(pace)
+        }
+    }
+
     fun setSystemVoiceName(name: String) {
         viewModelScope.launch {
             preferencesRepository.setSystemVoiceName(name)
         }
     }
 
+    fun setVoiceLanguageAuto(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setVoiceLanguageAuto(enabled)
+        }
+    }
+
     fun setVoiceLanguage(language: AppLanguage) {
         viewModelScope.launch {
             preferencesRepository.setVoiceLanguage(language)
+        }
+    }
+
+    fun setDictationLanguageAuto(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setDictationLanguageAuto(enabled)
+        }
+    }
+
+    fun setDictationLanguage(language: AppLanguage) {
+        viewModelScope.launch {
+            preferencesRepository.setDictationLanguage(language)
         }
     }
 
@@ -3344,8 +4604,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         replyJob?.cancel()
         pendingWorkspaceAction = null
+        pendingWorkspaceUnavailableAction = null
         pendingTaskWorkspaceAction = null
-        pendingConsentForTasks = false
+        pendingConsentScope = WorkspaceAuthScope.DRIVE_AND_COLAB
         GoogleWorkspaceAuthManager.clearCachedToken()
         WebsiteMcpTokenRegistry.clearAll()
         ExternalConnectorCredentials.clearAll()
@@ -3376,8 +4637,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         replyJob?.cancel()
         historyLoadJob?.cancel()
         pendingWorkspaceAction = null
+        pendingWorkspaceUnavailableAction = null
         pendingTaskWorkspaceAction = null
-        pendingConsentForTasks = false
+        pendingConsentScope = WorkspaceAuthScope.DRIVE_AND_COLAB
         GoogleWorkspaceAuthManager.clearCachedToken()
         WebsiteMcpTokenRegistry.clearAll()
         ExternalConnectorCredentials.clearAll()
@@ -3402,6 +4664,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             preferencesRepository.updateConnectedStore(name, platform, url)
         }
+    }
+
+    private fun isEmailInboxQuery(raw: String): Boolean {
+        val q = raw.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) return false
+        val englishMatches = listOf(
+            "inbox", "gmail", "my email", "my emails", "my mail", "unread email", "unread mail",
+            "new email", "new emails", "recent email", "recent emails", "latest email", "latest emails",
+            "check email", "check my email", "check mail", "any email", "any emails",
+            "summarize email", "summarize my email", "show email", "show emails", "read email",
+            "read my email", "did i get an email", "who emailed"
+        )
+        if (englishMatches.any { q.contains(it) }) return true
+        val arabicMatches = listOf(
+            "البريد الوارد", "بريدي", "بريدك", "ايميلاتي", "إيميلاتي", "رسائلي", "رسائل البريد",
+            "جيميل", "الايميل", "الإيميل", "الايميلات", "الإيميلات", "ايميل جديد", "إيميل جديد",
+            "شوف الايميل", "شوف الإيميل", "ملخص البريد", "فحص البريد"
+        )
+        return arabicMatches.any { q.contains(it) }
     }
 
     private companion object {

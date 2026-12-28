@@ -10,6 +10,10 @@ import java.util.Locale
 internal object ReplyRouter {
     const val MIN_ROUTER_CHARS = 12
 
+    /** Instant deterministic routing with zero extra network latency or rate-limit cost. */
+    fun routeFast(userText: String): Pair<ReplyMode, Boolean> =
+        detectKeywordMode(userText) to TinyFishSearchService.isWebSearchQuery(userText)
+
     /**
      * Picks the presentation for a free-form message. Explicit `/commands` and very short messages use the
      * deterministic keyword rules; everything else is routed by [classify], which defaults to plain chat.
@@ -68,12 +72,16 @@ internal object ReplyRouter {
         )
         if (marketTriggers.any { lower.contains(it) }) return ReplyMode.MARKET
 
+        if (ZipArchiveHelper.isWaitingForZipRequest(text)) return ReplyMode.CHAT
+
         val devTriggers = listOf(
             "build an app", "build app", "build me", "create an app", "create app", "zip code project",
-            "give me zip", "scaffold", "colab notebook", "jupyter notebook", "in google colab",
-            "on google colab", "colab mcp", "full project", "complete project", "source files",
+            "give me zip", "zip file", ".zip", "create a zip", "make a zip", "export zip", "as a zip",
+            "downloadable zip", "zip archive", "zip bundle", "scaffold", "colab notebook", "jupyter notebook",
+            "in google colab", "on google colab", "colab mcp", "full project", "complete project", "source files",
             "ابن تطبيق", "ابني تطبيق", "أنشئ تطبيق", "انشئ تطبيق", "ابنِ موقع", "ابني موقع",
-            "ابن مشروع", "ابني مشروع", "ملف zip", "دفتر colab", "جوجل كولاب", "برنامج بلغة", "تطبيق بلغة"
+            "ابن مشروع", "ابني مشروع", "ملف zip", "ملف مضغوط", "اعطني zip", "أعطني zip", "هات zip",
+            "اضغط الملفات", "دفتر colab", "جوجل كولاب", "برنامج بلغة", "تطبيق بلغة"
         )
         if (devTriggers.any { lower.contains(it) }) return ReplyMode.DEV_AGENT
 

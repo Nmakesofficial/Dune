@@ -1,6 +1,0 @@
-{
-  "name": "Dune",
-  "description": "Minimalist bilingual chat companion with dark and light modes, voice input, image attachments, and ghost mode.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

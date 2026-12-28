@@ -8,6 +8,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.functions.FirebaseFunctionsException
 import kotlinx.coroutines.TimeoutCancellationException
 import java.io.IOException
+import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -79,7 +80,9 @@ enum class AppError(private val ar: String, private val en: String) {
 
         private fun typed(e: Throwable): AppError? = when (e) {
             is TimeoutCancellationException, is RequestTimeoutException, is SocketTimeoutException -> TIMEOUT
-            is UnknownHostException, is SocketException, is NoRouteToHostException, is FirebaseNetworkException -> OFFLINE
+            is UnknownHostException, is ConnectException, is NoRouteToHostException, is FirebaseNetworkException -> OFFLINE
+            // A dropped or reset connection is not proof that the device is offline.
+            is SocketException -> SERVER
             is QuotaExceededException, is GeminiRateLimitException -> RATE_LIMITED
             is AppHttpException -> fromHttpStatus(e.status)
             is ImageEngineException -> when (e.code) {

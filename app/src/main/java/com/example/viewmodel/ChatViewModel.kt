@@ -3309,10 +3309,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val prefs = currentState.preferences
         val isGhost = currentState.isGhostMode ||
             (retryOf == null && isVoiceTurn && prefs.dontShareVoiceConversations)
-        val thinkingActive = retryOptions?.thinking ?: currentState.isThinkingEnabled
-        val agentActive = retryOptions?.agent ?: currentState.isAgentModeEnabled
         val createImageActive = retryOptions?.createImage ?: currentState.isCreateImageMode
-        val activeMode = modeOverride ?: currentState.replyMode
+        // Greetings and "just give me the zip" skip Agent / Thinking for this turn only.
+        val isSimpleTurn = !createImageActive && imageUris.isEmpty() && attachedFiles.isEmpty() &&
+            (com.example.data.RequestIntent.isSmallTalk(text) || com.example.data.RequestIntent.isZipOnly(text))
+        val thinkingActive = !isSimpleTurn && (retryOptions?.thinking ?: currentState.isThinkingEnabled)
+        val agentActive = !isSimpleTurn && (retryOptions?.agent ?: currentState.isAgentModeEnabled)
+        val activeMode = if (isSimpleTurn) ReplyMode.CHAT else modeOverride ?: currentState.replyMode
         if (retryOf == null && dailyLimitReached(activeMode, isVoiceTurn, createImageActive)) {
             val isAr = prefs.language == AppLanguage.ARABIC
             val limitMsg = if (isAr) {

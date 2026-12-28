@@ -304,16 +304,17 @@ class GeminiAiService(
         deepThinking: Boolean,
         maxTokens: Int = 8192,
         onAccumulatedText: ((String) -> Unit)? = null,
-        isRetry: Boolean = false
+        isRetry: Boolean = false,
+        highEffort: Boolean = false
     ): Pair<String, String> {
         if (!isRetry) rateLimiter.acquireOrThrow(userKeyProvider())
 
         val primaryName = if (deepThinking) MODEL_PRIMARY_TEXT else MODEL_FAST_TEXT
-        val primaryThinking = if (deepThinking) levelThinking(ThinkingLevel.MEDIUM) else levelThinking(ThinkingLevel.MINIMAL)
+        val primaryThinking = if (deepThinking) levelThinking(if (highEffort) ThinkingLevel.HIGH else ThinkingLevel.MEDIUM) else levelThinking(ThinkingLevel.MINIMAL)
         val primaryIdleMs = if (deepThinking) LONG_BUILD_IDLE_TIMEOUT_MS else FAST_TIMEOUT_MS
 
         val fallbackName = if (deepThinking) MODEL_FAST_TEXT else MODEL_PRIMARY_TEXT
-        val fallbackThinking = levelThinking(ThinkingLevel.LOW)
+        val fallbackThinking = levelThinking(if (deepThinking) ThinkingLevel.MEDIUM else ThinkingLevel.LOW)
         val fallbackIdleMs = if (deepThinking) FALLBACK_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
 
         val primary = buildTextModel(primaryName, primaryThinking, systemPrompt, maxTokens)
@@ -370,7 +371,8 @@ class GeminiAiService(
         maxToolRounds: Int = 4,
         onToolCall: suspend (name: String, args: JSONObject) -> String,
         onAccumulatedText: ((String) -> Unit)? = null,
-        isRetry: Boolean = false
+        isRetry: Boolean = false,
+        highEffort: Boolean = false
     ): Pair<String, String> {
         if (toolDeclarations.isEmpty()) {
             return streamChatReply(
@@ -380,15 +382,16 @@ class GeminiAiService(
                 deepThinking = deepThinking,
                 maxTokens = maxTokens,
                 onAccumulatedText = onAccumulatedText,
-                isRetry = isRetry
+                isRetry = isRetry,
+                highEffort = highEffort
             )
         }
         if (!isRetry) rateLimiter.acquireOrThrow(userKeyProvider())
 
         val primaryName = if (deepThinking) MODEL_PRIMARY_TEXT else MODEL_FAST_TEXT
-        val primaryThinking = if (deepThinking) levelThinking(ThinkingLevel.MEDIUM) else levelThinking(ThinkingLevel.LOW)
+        val primaryThinking = if (deepThinking) levelThinking(if (highEffort) ThinkingLevel.HIGH else ThinkingLevel.MEDIUM) else levelThinking(ThinkingLevel.LOW)
         val fallbackName = if (deepThinking) MODEL_FAST_TEXT else MODEL_PRIMARY_TEXT
-        val fallbackThinking = levelThinking(ThinkingLevel.LOW)
+        val fallbackThinking = levelThinking(if (deepThinking) ThinkingLevel.MEDIUM else ThinkingLevel.LOW)
         val toolList = listOf(Tool.functionDeclarations(toolDeclarations))
 
         val primary = buildTextModel(primaryName, primaryThinking, systemPrompt, maxTokens, toolList)
@@ -433,6 +436,16 @@ class GeminiAiService(
                         responseParts.forEach { part(it) }
                     }
                 )
+            }
+            // A pending function call must be answered before any plain-text turn.
+            if (response.functionCalls.isNotEmpty()) {
+                val closing = response.functionCalls.map { call ->
+                    FunctionResponsePart(
+                        name = call.name,
+                        response = JsonObject(mapOf("result" to JsonPrimitive("Tool limit reached. Answer now with the information you have.")))
+                    )
+                }
+                response = chat.sendMessage(content(role = "function") { closing.forEach { part(it) } })
             }
             var finalText = response.text.orEmpty().trim()
             if (finalText.isEmpty() && rounds > 0) {

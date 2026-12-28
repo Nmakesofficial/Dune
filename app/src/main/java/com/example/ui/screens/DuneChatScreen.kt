@@ -1457,6 +1457,11 @@ fun DuneChatScreen(
                                             }
                                         }
                                     }
+                                    if (uiState.isGenerating && uiState.streamingMessageId == null) {
+                                        item(key = "generation_wait_hint") {
+                                            GenerationWaitHint(isArabic = isArabicUi)
+                                        }
+                                    }
                                     if (uiState.isGenerating && uiState.browserActivity != null) {
                                         item(key = "browser_activity_indicator") {
                                             com.example.browser.ui.BrowserActivityIndicator(
@@ -2784,4 +2789,28 @@ private fun DuneEmptyHero(
             }
         }
     }
+}
+
+/** Elapsed time and reassurance while no answer text is visible yet. */
+@Composable
+private fun GenerationWaitHint(isArabic: Boolean) {
+    var seconds by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        val start = android.os.SystemClock.elapsedRealtime()
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            seconds = ((android.os.SystemClock.elapsedRealtime() - start) / 1000).toInt()
+        }
+    }
+    if (seconds < 4) return
+    val label = when {
+        seconds < 20 -> if (isArabic) "يعمل على الإجابة" else "Working on your answer"
+        else -> if (isArabic) "الإجابة طويلة وما زال يعمل عليها" else "Long answer, still working"
+    }
+    Text(
+        text = "$label · $seconds ${if (isArabic) "ث" else "s"}",
+        fontSize = 12.sp,
+        color = DuneTheme.colors.headingInk.copy(alpha = 0.65f),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+    )
 }

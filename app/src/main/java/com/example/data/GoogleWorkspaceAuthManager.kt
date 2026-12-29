@@ -59,6 +59,11 @@ object GoogleWorkspaceAuthManager {
     const val SCOPE_GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
 
     private const val TOKEN_CACHE_TTL_MS = 50L * 60L * 1000L
+    private const val VAULT_PREFIX = "gws:"
+    private const val VAULT_COMBINED = "${VAULT_PREFIX}combined"
+    private const val VAULT_DRIVE = "${VAULT_PREFIX}drive"
+    private const val VAULT_COLAB = "${VAULT_PREFIX}colab"
+    private const val VAULT_TASKS = "${VAULT_PREFIX}tasks"
 
     private val DRIVE_AND_COLAB_SCOPES = listOf(
         Scope(SCOPE_DRIVE_FILE),
@@ -122,34 +127,66 @@ object GoogleWorkspaceAuthManager {
         }
     }
 
+    /** Reloads any unexpired OAuth tokens for the active account from [ConnectorTokenVault]. */
+    fun hydrateFromVault(nowMs: Long = System.currentTimeMillis()) {
+        fun restore(key: String): CachedToken? =
+            ConnectorTokenVault.getEntry(key, nowMs)?.let { CachedToken(it.value, it.expiresAtMs) }
+        tokenCache.set(restore(VAULT_COMBINED))
+        driveTokenCache.set(restore(VAULT_DRIVE))
+        colabTokenCache.set(restore(VAULT_COLAB))
+        taskTokenCache.set(restore(VAULT_TASKS))
+        _taskStatus.value = if (taskTokenCache.get()?.isValid(nowMs) == true) {
+            GoogleWorkspaceAuthStatus.CONNECTED
+        } else {
+            GoogleWorkspaceAuthStatus.DISCONNECTED
+        }
+        refreshCombinedStatus()
+    }
+
+    fun isScopeExpired(scope: WorkspaceAuthScope, nowMs: Long = System.currentTimeMillis()): Boolean = when (scope) {
+        WorkspaceAuthScope.DRIVE_AND_COLAB -> ConnectorTokenVault.isExpired(VAULT_COMBINED, nowMs)
+        WorkspaceAuthScope.DRIVE_ONLY -> ConnectorTokenVault.isExpired(VAULT_DRIVE, nowMs) || ConnectorTokenVault.isExpired(VAULT_COMBINED, nowMs)
+        WorkspaceAuthScope.COLAB_ONLY -> ConnectorTokenVault.isExpired(VAULT_COLAB, nowMs) || ConnectorTokenVault.isExpired(VAULT_COMBINED, nowMs)
+        WorkspaceAuthScope.TASKS -> ConnectorTokenVault.isExpired(VAULT_TASKS, nowMs)
+    }
+
     fun invalidateScope(scope: WorkspaceAuthScope) {
         when (scope) {
             WorkspaceAuthScope.DRIVE_AND_COLAB -> {
                 tokenCache.set(null)
                 driveTokenCache.set(null)
                 colabTokenCache.set(null)
+                ConnectorTokenVault.markExpired(VAULT_COMBINED)
+                ConnectorTokenVault.markExpired(VAULT_DRIVE)
+                ConnectorTokenVault.markExpired(VAULT_COLAB)
             }
             WorkspaceAuthScope.DRIVE_ONLY -> {
                 driveTokenCache.set(null)
                 tokenCache.set(null)
+                ConnectorTokenVault.markExpired(VAULT_DRIVE)
             }
             WorkspaceAuthScope.COLAB_ONLY -> {
                 colabTokenCache.set(null)
                 tokenCache.set(null)
+                ConnectorTokenVault.markExpired(VAULT_COLAB)
             }
             WorkspaceAuthScope.TASKS -> {
                 taskTokenCache.set(null)
+                ConnectorTokenVault.markExpired(VAULT_TASKS)
                 _taskStatus.value = GoogleWorkspaceAuthStatus.DISCONNECTED
             }
         }
         refreshCombinedStatus()
     }
 
-    fun clearCachedToken() {
+    fun clearCachedToken(clearVault: Boolean = true) {
         tokenCache.set(null)
         driveTokenCache.set(null)
         colabTokenCache.set(null)
         taskTokenCache.set(null)
+        if (clearVault) {
+            ConnectorTokenVault.removeByPrefix(VAULT_PREFIX)
+        }
         _status.value = GoogleWorkspaceAuthStatus.DISCONNECTED
         _taskStatus.value = GoogleWorkspaceAuthStatus.DISCONNECTED
     }
@@ -289,27 +326,34 @@ object GoogleWorkspaceAuthManager {
                 val hasColab = grantedScopes.isNullOrEmpty() || SCOPE_COLAB in grantedScopes
                 if (hasDrive && hasColab) {
                     tokenCache.set(entry)
+                    ConnectorTokenVault.put(VAULT_COMBINED, entry.token, entry.expiresAtMs)
                 }
                 if (hasDrive) {
                     driveTokenCache.set(entry)
+                    ConnectorTokenVault.put(VAULT_DRIVE, entry.token, entry.expiresAtMs)
                 }
                 if (hasColab) {
                     colabTokenCache.set(entry)
+                    ConnectorTokenVault.put(VAULT_COLAB, entry.token, entry.expiresAtMs)
                 }
                 refreshCombinedStatus()
             }
             WorkspaceAuthScope.DRIVE_ONLY -> {
                 driveTokenCache.set(entry)
+                ConnectorTokenVault.put(VAULT_DRIVE, entry.token, entry.expiresAtMs)
                 _status.value = GoogleWorkspaceAuthStatus.CONNECTED
             }
             WorkspaceAuthScope.COLAB_ONLY -> {
                 colabTokenCache.set(entry)
+                ConnectorTokenVault.put(VAULT_COLAB, entry.token, entry.expiresAtMs)
                 _status.value = GoogleWorkspaceAuthStatus.CONNECTED
             }
             WorkspaceAuthScope.TASKS -> {
                 taskTokenCache.set(entry)
+                ConnectorTokenVault.put(VAULT_TASKS, entry.token, entry.expiresAtMs)
                 if (grantedScopes.isNullOrEmpty() || SCOPE_DRIVE_FILE in grantedScopes) {
                     driveTokenCache.set(entry)
+                    ConnectorTokenVault.put(VAULT_DRIVE, entry.token, entry.expiresAtMs)
                 }
                 _taskStatus.value = GoogleWorkspaceAuthStatus.CONNECTED
                 refreshCombinedStatus()

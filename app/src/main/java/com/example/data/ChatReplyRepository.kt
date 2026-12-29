@@ -63,6 +63,8 @@ interface ChatReplyRepository {
         websiteMcp: WebsiteMcpAgentContext? = null,
         colabMcp: ColabMcpAgentContext? = null,
         browserTool: com.example.browser.BrowserTool? = null,
+        connectorAvailability: ConnectorAvailabilityProvider? = null,
+        connectorProviders: List<ToolProvider> = emptyList(),
         history: List<ChatMessage>,
         onStreamDelta: ((String) -> Unit)? = null,
         onBrowserStatus: ((com.example.browser.models.BrowserActivityState?) -> Unit)? = null,
@@ -95,6 +97,8 @@ class LocalPreviewReplyRepository(
         websiteMcp: WebsiteMcpAgentContext?,
         colabMcp: ColabMcpAgentContext?,
         browserTool: com.example.browser.BrowserTool?,
+        connectorAvailability: ConnectorAvailabilityProvider?,
+        connectorProviders: List<ToolProvider>,
         history: List<ChatMessage>,
         onStreamDelta: ((String) -> Unit)?,
         onBrowserStatus: ((com.example.browser.models.BrowserActivityState?) -> Unit)?,
@@ -447,7 +451,12 @@ class LocalPreviewReplyRepository(
         )
         if (paperTriggers.any { lower.contains(it) }) return ReplyMode.PAPER
 
-        if (KnowledgeSearchService.isKnowledgeQuery(text)) return ReplyMode.KNOWLEDGE
+        if (lower.startsWith("/wiki") ||
+            lower.startsWith("/who") ||
+            lower.startsWith("/place") ||
+            lower.startsWith("/restaurant") ||
+            lower.startsWith("/hotel")
+        ) return ReplyMode.KNOWLEDGE
 
         return ReplyMode.CHAT
     }

@@ -116,6 +116,8 @@ class WebsiteMcpAgentContext(
     /** Display names of the sites that expose at least one callable tool. */
     val siteNames: List<String> get() = bindings.map { it.site.name }.distinct()
 
+    val declaredToolNames: Set<String> = bindings.mapTo(linkedSetOf()) { it.functionName }
+
     val declarations: List<FunctionDeclaration> = bindings.map { b ->
         val (params, optional) = McpSchemaMapper.toParameters(b.tool)
         FunctionDeclaration(
@@ -156,7 +158,15 @@ class WebsiteMcpAgentContext(
             )
             val text = result.outputText.take(MAX_RESULT_CHARS)
             onToolRun(binding.site, binding.tool, result.success, text.take(160))
-            if (result.success) "[untrusted website data]\n$text" else "ERROR from website: $text"
+            if (result.success) {
+                UntrustedDataBoundary.wrap(
+                    source = "website_mcp",
+                    origin = binding.site.name,
+                    content = text
+                )
+            } else {
+                "ERROR from website: $text"
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

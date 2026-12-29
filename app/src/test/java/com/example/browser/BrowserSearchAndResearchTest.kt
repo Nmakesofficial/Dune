@@ -191,6 +191,10 @@ class BrowserSearchAndResearchTest {
         assertEquals(2, resp.results.size)
         assertEquals(listOf("Secondary"), resp.providersUsed)
         assertEquals(1, resp.failures.size)
+        assertEquals(
+            "https://example.com/a?page=2",
+            SearchCoordinator.normalizeUrlKey("https://www.example.com/a?utm_source=x&page=2&fbclid=abc#top")
+        )
     }
 
     @Test
@@ -313,5 +317,100 @@ class BrowserSearchAndResearchTest {
         // Script detection fallback works when language argument is omitted
         tool.execute("web_search", JSONObject().put("query", "マーベル最新情報"))
         assertEquals("ja", capturedLanguage)
+    }
+
+    @Test
+    fun searchCoordinator_fansOutToAllProvidersInParallel_interleavesDomains_andIsolatesTimeouts() = runTest {
+        val providerA = object : SearchProvider {
+            override val name = "ProviderA"
+            override suspend fun search(query: String, isArabic: Boolean, maxResults: Int, languageCode: String) =
+                ProviderSearchOutcome(
+                    name,
+                    listOf(
+                        SearchResult("A1", "https://alpha.com/1", "Alpha 1", "alpha.com", name),
+                        SearchResult("A2", "https://alpha.com/2", "Alpha 2", "alpha.com", name),
+                        SearchResult("A3", "https://alpha.com/3", "Alpha 3", "alpha.com", name),
+                        SearchResult("A4", "https://alpha.com/4", "Alpha 4", "alpha.com", name)
+                    )
+                )
+        }
+        val providerB = object : SearchProvider {
+            override val name = "ProviderB"
+            override suspend fun search(query: String, isArabic: Boolean, maxResults: Int, languageCode: String) =
+                ProviderSearchOutcome(
+                    name,
+                    listOf(
+                        SearchResult("B1", "https://beta.org/1", "Beta 1", "beta.org", name),
+                        SearchResult("B2", "https://gamma.net/2", "Gamma 2", "gamma.net", name),
+                        // Duplicate of A1 (different tracking params) should be deduplicated
+                        SearchResult("A1 dup", "https://www.alpha.com/1?utm_source=bing", "Dup", "alpha.com", name)
+                    )
+                )
+        }
+        val slowProvider = object : SearchProvider {
+            override val name = "SlowSite"
+            override suspend fun search(query: String, isArabic: Boolean, maxResults: Int, languageCode: String): ProviderSearchOutcome {
+                kotlinx.coroutines.delay(5_000L)
+                return ProviderSearchOutcome(name, listOf(SearchResult("Late", "https://late.io/x", "Late", "late.io", name)))
+            }
+        }
+
+        val coordinator = SearchCoordinator(
+            providers = listOf(providerA, providerB, slowProvider),
+            useConfiguredProxy = false,
+            providerTimeoutMs = 150L,
+            maxResultsPerDomain = 2
+        )
+        val resp = coordinator.search("multi site test", isArabic = false, maxResults = 4)
+
+        // Must NOT stop after ProviderA alone even though ProviderA returned 4 results!
+        assertEquals(4, resp.results.size)
+        assertTrue(resp.providersUsed.contains("ProviderA"))
+        assertTrue(resp.providersUsed.contains("ProviderB"))
+        assertTrue(resp.sitesUsed.size >= 3)
+        // Round-robin ordering puts ProviderA[0] then ProviderB[0]
+        assertEquals("https://alpha.com/1", resp.results[0].url)
+        assertEquals("https://beta.org/1", resp.results[1].url)
+        // Timed-out slow provider is recorded cleanly without dropping fast results
+        assertTrue(resp.failures.any { it.contains("SlowSite") && it.contains("timed out") })
+    }
+
+    @Test
+    fun bingRssProvider_parsesResultsAndHandlesErrorsCleanly() = runTest {
+        assertEquals("ar-XA", SearchLanguage.bingMarket("ar"))
+        assertEquals("fr-FR", SearchLanguage.bingMarket("fr-FR"))
+        assertEquals("en-US", SearchLanguage.bingMarket("xx"))
+
+        val validator = RedirectValidator(hostPolicy = loopbackTestPolicy, allowHttpScheme = true)
+        val fetcher = PageFetcher(redirectValidator = validator, respectRobotsTxt = false)
+        val template = server.url("/search?q=%s&format=rss&setlang=%s&mkt=%s").toString()
+        val bing = com.example.browser.search.BingRssProvider(fetcher, searchFeedTemplate = template)
+
+        val itemUrl = server.url("/story-1").toString()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setHeader("Content-Type", "application/rss+xml").setBody(
+                """
+                <rss version="2.0"><channel>
+                  <item>
+                    <title>World Tech Update</title>
+                    <link>$itemUrl</link>
+                    <description>Independent coverage from Bing RSS.</description>
+                    <pubDate>Tue, 29 Dec 2026 10:00:00 GMT</pubDate>
+                  </item>
+                </channel></rss>
+                """.trimIndent()
+            )
+        )
+        val ok = bing.search("world tech", isArabic = false, maxResults = 5)
+        assertTrue(ok.isSuccess)
+        assertEquals("BingRSS", ok.providerName)
+        assertEquals(1, ok.results.size)
+        assertEquals("BingRSS", ok.results.first().providerName)
+        assertEquals("World Tech Update", ok.results.first().title)
+
+        server.enqueue(MockResponse().setResponseCode(503).setBody("Unavailable"))
+        val err = bing.search("world tech", isArabic = false, maxResults = 5)
+        assertFalse(err.isSuccess)
+        assertTrue(err.results.isEmpty())
     }
 }

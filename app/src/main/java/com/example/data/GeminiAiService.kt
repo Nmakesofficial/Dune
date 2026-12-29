@@ -118,24 +118,6 @@ class GeminiAiService(
             "No Markdown, no emojis, no bullet symbols, no tables, no code fences. " +
             "Reply in the exact language the user spoke (Arabic, English, or any other language) in 1 to 3 natural spoken sentences."
 
-    private val fastVoiceModel: GenerativeModel by lazy {
-        buildTextModel(
-            modelName = MODEL_FAST_TEXT,
-            thinking = levelThinking(ThinkingLevel.MINIMAL),
-            systemPrompt = voiceSystemPrompt,
-            maxTokens = 512
-        )
-    }
-
-    private val fallbackVoiceModel: GenerativeModel by lazy {
-        buildTextModel(
-            modelName = MODEL_VOICE_CHAT,
-            thinking = levelThinking(ThinkingLevel.LOW),
-            systemPrompt = voiceSystemPrompt,
-            maxTokens = 512
-        )
-    }
-
     private val imageEngine: CloudflareImageService by lazy { CloudflareImageService(appContext) }
 
     /**
@@ -158,7 +140,7 @@ class GeminiAiService(
             maxOutputTokens = maxTokens
             thinkingConfig = thinking
         },
-        systemInstruction = content { text(systemPrompt) },
+        systemInstruction = content { text(ToolRegistry.withDateTimeContext(systemPrompt)) },
         tools = tools
     )
 
@@ -176,7 +158,7 @@ class GeminiAiService(
             maxOutputTokens = maxTokens
             thinkingConfig = thinking
         },
-        systemInstruction = content { text(systemPrompt) }
+        systemInstruction = content { text(ToolRegistry.withDateTimeContext(systemPrompt)) }
     )
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -357,24 +339,28 @@ class GeminiAiService(
     }
 
     /**
-     * Runs a multi-turn chat with real Gemini function calling (used for live Colab MCP execution).
-     * Executes requested tools up to [maxToolRounds], feeds real outputs back as [FunctionResponsePart],
-     * and emits the final model reply via [onAccumulatedText].
+     * Single shared tool-calling execution loop backed by [ToolRegistry].
+     * Executes multiple tool calls per round sequentially, enforces [maxToolRounds],
+     * [maxTotalToolCalls], and duplicate-call loop blocking via [ToolLoopGuard],
+     * answers any pending calls before closing, and emits final text via [onAccumulatedText].
      */
-    suspend fun runChatWithTools(
+    suspend fun runWithToolRegistry(
         systemPrompt: String,
         history: List<Content>,
         userContent: Content,
+        registry: ToolRegistry,
         deepThinking: Boolean,
         maxTokens: Int = 8192,
-        toolDeclarations: List<FunctionDeclaration>,
-        maxToolRounds: Int = 4,
-        onToolCall: suspend (name: String, args: JSONObject) -> String,
+        maxToolRounds: Int = ToolLoopGuard.DEFAULT_MAX_ROUNDS,
+        maxTotalToolCalls: Int = ToolLoopGuard.DEFAULT_MAX_TOTAL_CALLS,
+        maxDuplicateCalls: Int = ToolLoopGuard.DEFAULT_MAX_DUPLICATE_CALLS,
+        preferFastOnly: Boolean = false,
+        onToolStepStart: ((toolName: String, providerId: String?) -> Unit)? = null,
         onAccumulatedText: ((String) -> Unit)? = null,
         isRetry: Boolean = false,
         highEffort: Boolean = false
     ): Pair<String, String> {
-        if (toolDeclarations.isEmpty()) {
+        if (registry.isEmpty) {
             return streamChatReply(
                 systemPrompt = systemPrompt,
                 history = history,
@@ -388,11 +374,15 @@ class GeminiAiService(
         }
         if (!isRetry) rateLimiter.acquireOrThrow(userKeyProvider())
 
-        val primaryName = if (deepThinking) MODEL_PRIMARY_TEXT else MODEL_FAST_TEXT
-        val primaryThinking = if (deepThinking) levelThinking(if (highEffort) ThinkingLevel.HIGH else ThinkingLevel.MEDIUM) else levelThinking(ThinkingLevel.LOW)
-        val fallbackName = if (deepThinking) MODEL_FAST_TEXT else MODEL_PRIMARY_TEXT
+        val primaryName = if (deepThinking && !preferFastOnly) MODEL_PRIMARY_TEXT else MODEL_FAST_TEXT
+        val primaryThinking = when {
+            preferFastOnly -> levelThinking(ThinkingLevel.MINIMAL)
+            deepThinking -> levelThinking(if (highEffort) ThinkingLevel.HIGH else ThinkingLevel.MEDIUM)
+            else -> levelThinking(ThinkingLevel.LOW)
+        }
+        val fallbackName = if (primaryName == MODEL_PRIMARY_TEXT) MODEL_FAST_TEXT else MODEL_PRIMARY_TEXT
         val fallbackThinking = levelThinking(if (deepThinking) ThinkingLevel.MEDIUM else ThinkingLevel.LOW)
-        val toolList = listOf(Tool.functionDeclarations(toolDeclarations))
+        val toolList = listOf(Tool.functionDeclarations(registry.declarations))
 
         val primary = buildTextModel(primaryName, primaryThinking, systemPrompt, maxTokens, toolList)
         val fallback = buildTextModel(fallbackName, fallbackThinking, systemPrompt, maxTokens, toolList)
@@ -402,33 +392,59 @@ class GeminiAiService(
             primaryModelName = primaryName,
             fallback = fallback,
             fallbackModelName = fallbackName,
-            primaryTimeoutMs = PRIMARY_TIMEOUT_MS,
-            fallbackTimeoutMs = FALLBACK_TIMEOUT_MS,
+            primaryTimeoutMs = if (preferFastOnly) VOICE_FALLBACK_TIMEOUT_MS else PRIMARY_TIMEOUT_MS,
+            fallbackTimeoutMs = if (preferFastOnly) VOICE_FALLBACK_TIMEOUT_MS * 2 else FALLBACK_TIMEOUT_MS,
             enforceWallClockTimeout = false
         ) { model ->
             val chat = model.startChat(history = history)
+            val loopGuard = ToolLoopGuard(
+                maxTotalCalls = maxTotalToolCalls.coerceAtLeast(1),
+                maxDuplicateCalls = maxDuplicateCalls.coerceAtLeast(1)
+            )
             var response = chat.sendMessage(userContent)
             var rounds = 0
             while (response.functionCalls.isNotEmpty() && rounds < maxToolRounds) {
                 rounds++
                 val calls = response.functionCalls
-                val responseParts = calls.map { call ->
+                var executedAny = false
+                val responseParts = ArrayList<FunctionResponsePart>(calls.size)
+                for (call in calls) {
                     val argsJson = jsonElementMapToOrgJson(call.args)
-                    val toolOutput = try {
-                        withTimeout(50_000L) { onToolCall(call.name, argsJson) }
-                    } catch (tce: TimeoutCancellationException) {
-                        currentCoroutineContext().ensureActive()
-                        AppLog.w(TAG, "Tool '${call.name}' timed out", tce)
-                        "ERROR: Tool '${call.name}' timed out after 50s. Reply to the user with the requested code/information and clearly explain that the tool timed out."
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (e: Exception) {
-                        AppLog.w(TAG, "Tool '${call.name}' failed: ${e.javaClass.simpleName}", e)
-                        "ERROR: Tool '${call.name}' failed: ${e.localizedMessage?.take(300) ?: e.javaClass.simpleName}. Reply to the user clearly and include any requested code."
+                    val decision = loopGuard.checkAndRecord(call.name, argsJson)
+                    val toolOutput = when (decision) {
+                        is ToolCallDecision.Block -> {
+                            registry.recordBlocked(
+                                name = call.name,
+                                round = rounds,
+                                reason = if (decision.isLimit) "limit_reached" else "duplicate_blocked"
+                            )
+                            decision.reason
+                        }
+                        ToolCallDecision.Allow -> {
+                            executedAny = true
+                            onToolStepStart?.invoke(call.name, registry.providerIdFor(call.name))
+                            try {
+                                withTimeout(50_000L) {
+                                    registry.execute(call.name, argsJson, round = rounds)
+                                }
+                            } catch (tce: TimeoutCancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                AppLog.w(TAG, "Tool '${call.name}' timed out", tce)
+                                registry.recordBlocked(call.name, rounds, "timeout")
+                                "ERROR: Tool '${call.name}' timed out after 50s. Answer the user using available data and explain the timeout."
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (e: Exception) {
+                                AppLog.w(TAG, "Tool '${call.name}' failed: ${e.javaClass.simpleName}", e)
+                                "ERROR: Tool '${call.name}' failed: ${e.localizedMessage?.take(300) ?: e.javaClass.simpleName}."
+                            }
+                        }
                     }
-                    FunctionResponsePart(
-                        name = call.name,
-                        response = JsonObject(mapOf("result" to JsonPrimitive(toolOutput)))
+                    responseParts.add(
+                        FunctionResponsePart(
+                            name = call.name,
+                            response = JsonObject(mapOf("result" to JsonPrimitive(toolOutput)))
+                        )
                     )
                 }
                 response = chat.sendMessage(
@@ -436,10 +452,14 @@ class GeminiAiService(
                         responseParts.forEach { part(it) }
                     }
                 )
+                if (!executedAny) {
+                    break
+                }
             }
-            // A pending function call must be answered before any plain-text turn.
+            // Any pending function call must be answered before a closing plain-text turn.
             if (response.functionCalls.isNotEmpty()) {
                 val closing = response.functionCalls.map { call ->
+                    registry.recordBlocked(call.name, rounds, "max_rounds_reached")
                     FunctionResponsePart(
                         name = call.name,
                         response = JsonObject(mapOf("result" to JsonPrimitive("Tool limit reached. Answer now with the information you have.")))
@@ -449,7 +469,6 @@ class GeminiAiService(
             }
             var finalText = response.text.orEmpty().trim()
             if (finalText.isEmpty() && rounds > 0) {
-                // Force one final answer turn if the model hit maxToolRounds or emitted only tool calls.
                 val summaryResp = try {
                     chat.sendMessage(
                         "Do not call any more tools. Reply clearly to the user right now based on the tool outputs above. " +
@@ -468,6 +487,45 @@ class GeminiAiService(
             }
             finalText
         }
+    }
+
+    /** Backward-compatible wrapper delegating to [runWithToolRegistry]. */
+    suspend fun runChatWithTools(
+        systemPrompt: String,
+        history: List<Content>,
+        userContent: Content,
+        deepThinking: Boolean,
+        maxTokens: Int = 8192,
+        toolDeclarations: List<FunctionDeclaration>,
+        toolNames: Set<String>,
+        maxToolRounds: Int = 4,
+        onToolCall: suspend (name: String, args: JSONObject) -> String,
+        onAccumulatedText: ((String) -> Unit)? = null,
+        isRetry: Boolean = false,
+        highEffort: Boolean = false
+    ): Pair<String, String> {
+        val registry = ToolRegistry(
+            listOf(
+                ToolRegistry.fromLambda(
+                    id = "legacy",
+                    declarations = toolDeclarations,
+                    toolNames = toolNames,
+                    executor = onToolCall
+                )
+            )
+        )
+        return runWithToolRegistry(
+            systemPrompt = systemPrompt,
+            history = history,
+            userContent = userContent,
+            registry = registry,
+            deepThinking = deepThinking,
+            maxTokens = maxTokens,
+            maxToolRounds = maxToolRounds,
+            onAccumulatedText = onAccumulatedText,
+            isRetry = isRetry,
+            highEffort = highEffort
+        )
     }
 
     private fun jsonElementMapToOrgJson(map: Map<String, JsonElement>): JSONObject {
@@ -494,19 +552,52 @@ class GeminiAiService(
 
     /**
      * Low-latency voice conversation reply using `gemini-3.5-flash-lite` (MINIMAL)
-     * with automatic failover to `gemini-helium` (LOW).
+     * with automatic failover to `gemini-helium` (LOW). Always injects fresh date/time/timezone.
      */
     suspend fun streamVoiceReply(
         history: List<Content>,
         userPrompt: String,
+        toolRegistry: ToolRegistry? = null,
+        isArabic: Boolean = false,
         onAccumulatedText: ((String) -> Unit)? = null,
         isRetry: Boolean = false
     ): String {
+        val dynamicPrompt = ToolRegistry.withDateTimeContext(voiceSystemPrompt)
+        if (toolRegistry != null && !toolRegistry.isEmpty) {
+            val addendum = toolRegistry.systemPromptAddendum(isArabic)
+            val fullPrompt = if (addendum.isNotBlank()) "$dynamicPrompt\n\n$addendum" else dynamicPrompt
+            val (toolReply, _) = runWithToolRegistry(
+                systemPrompt = fullPrompt,
+                history = history,
+                userContent = content("user") { text(userPrompt) },
+                registry = toolRegistry,
+                deepThinking = false,
+                maxTokens = 768,
+                maxToolRounds = 4,
+                maxTotalToolCalls = 6,
+                preferFastOnly = true,
+                onAccumulatedText = onAccumulatedText,
+                isRetry = isRetry
+            )
+            if (toolReply.isNotBlank()) return toolReply
+        }
         if (!isRetry) rateLimiter.acquireOrThrow(userKeyProvider())
+        val primaryVoice = buildTextModel(
+            modelName = MODEL_FAST_TEXT,
+            thinking = levelThinking(ThinkingLevel.MINIMAL),
+            systemPrompt = dynamicPrompt,
+            maxTokens = 512
+        )
+        val fallbackVoice = buildTextModel(
+            modelName = MODEL_VOICE_CHAT,
+            thinking = levelThinking(ThinkingLevel.LOW),
+            systemPrompt = dynamicPrompt,
+            maxTokens = 512
+        )
         val (reply, _) = runWithFallback(
-            primary = fastVoiceModel,
+            primary = primaryVoice,
             primaryModelName = MODEL_FAST_TEXT,
-            fallback = fallbackVoiceModel,
+            fallback = fallbackVoice,
             fallbackModelName = MODEL_VOICE_CHAT,
             primaryTimeoutMs = VOICE_FAST_TIMEOUT_MS,
             fallbackTimeoutMs = VOICE_FALLBACK_TIMEOUT_MS

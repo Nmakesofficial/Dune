@@ -32,6 +32,38 @@ data class CreatedDraftResult(
     val subject: String
 )
 
+data class EmailDetailResult(
+    val id: String,
+    val threadId: String,
+    val from: String,
+    val to: String,
+    val subject: String,
+    val dateLabel: String,
+    val body: String
+)
+
+data class SentEmailResult(
+    val messageId: String,
+    val threadId: String,
+    val to: String,
+    val subject: String
+)
+
+data class ReadDocResult(
+    val id: String,
+    val title: String,
+    val content: String,
+    val truncated: Boolean,
+    val url: String
+)
+
+data class ReadSheetResult(
+    val id: String,
+    val range: String,
+    val values: List<List<String>>,
+    val url: String
+)
+
 /**
  * Direct REST client for Gmail, Google Docs, and Google Sheets tasks using an OAuth 2.0
  * Bearer token obtained through [GoogleWorkspaceAuthManager].
@@ -170,6 +202,129 @@ class GoogleWorkspaceTaskService(
         CreatedDraftResult(draftId = id, to = cleanTo, subject = cleanSubject)
     }
 
+    suspend fun readEmail(
+        accessToken: String,
+        messageId: String
+    ): EmailDetailResult = withContext(Dispatchers.IO) {
+        val cleanId = messageId.trim()
+        require(cleanId.isNotEmpty()) { "Email message ID is required." }
+        val resp = request(
+            method = "GET",
+            url = "$gmailBaseUrl/messages/${encode(cleanId)}?format=full",
+            accessToken = accessToken
+        )
+        val obj = JSONObject(resp)
+        val payload = obj.optJSONObject("payload")
+        val headers = payload?.optJSONArray("headers") ?: JSONArray()
+        var from = ""
+        var to = ""
+        var subject = "(No subject)"
+        var date = ""
+        for (i in 0 until headers.length()) {
+            val h = headers.optJSONObject(i) ?: continue
+            when (h.optString("name").lowercase()) {
+                "from" -> from = h.optString("value").trim()
+                "to" -> to = h.optString("value").trim()
+                "subject" -> subject = h.optString("value").trim().ifBlank { "(No subject)" }
+                "date" -> date = h.optString("value").trim().take(32)
+            }
+        }
+        val body = extractGmailBody(payload)
+            .ifBlank { obj.optString("snippet").trim() }
+            .take(10_000)
+        EmailDetailResult(
+            id = obj.optString("id", cleanId),
+            threadId = obj.optString("threadId"),
+            from = from.ifBlank { "Unknown sender" },
+            to = to,
+            subject = subject,
+            dateLabel = date,
+            body = body
+        )
+    }
+
+    suspend fun sendEmail(
+        accessToken: String,
+        to: String,
+        subject: String,
+        body: String
+    ): SentEmailResult = withContext(Dispatchers.IO) {
+        val cleanTo = sanitizeHeader(to)
+        val cleanSubject = sanitizeHeader(subject).ifBlank { "Message from Dune" }
+        require(cleanTo.contains('@') && cleanTo.contains('.')) {
+            "Enter a valid recipient email address."
+        }
+        require(body.isNotBlank()) { "Email body cannot be empty." }
+        val mimeMessage = buildString {
+            append("To: ").append(cleanTo).append("\r\n")
+            append("Subject: ").append(cleanSubject).append("\r\n")
+            append("Content-Type: text/plain; charset=\"UTF-8\"\r\n")
+            append("\r\n")
+            append(body.trim())
+        }
+        val rawEncoded = Base64.encodeToString(
+            mimeMessage.toByteArray(Charsets.UTF_8),
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+        )
+        val payload = JSONObject().put("raw", rawEncoded).toString()
+        val resp = request(
+            method = "POST",
+            url = "$gmailBaseUrl/messages/send",
+            accessToken = accessToken,
+            body = payload
+        )
+        val obj = JSONObject(resp)
+        SentEmailResult(
+            messageId = obj.optString("id"),
+            threadId = obj.optString("threadId"),
+            to = cleanTo,
+            subject = cleanSubject
+        )
+    }
+
+    private fun extractGmailBody(payload: JSONObject?): String {
+        if (payload == null) return ""
+        val mime = payload.optString("mimeType").lowercase()
+        val data = payload.optJSONObject("body")?.optString("data").orEmpty()
+        if (data.isNotBlank() && (mime.startsWith("text/plain") || mime.startsWith("text/html") || payload.optJSONArray("parts") == null)) {
+            val decoded = decodeGmailBase64(data)
+            return if (mime.startsWith("text/html")) stripSimpleHtml(decoded) else decoded
+        }
+        val parts = payload.optJSONArray("parts") ?: return ""
+        var htmlFallback = ""
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            val pMime = part.optString("mimeType").lowercase()
+            if (pMime.startsWith("text/plain")) {
+                val pData = part.optJSONObject("body")?.optString("data").orEmpty()
+                if (pData.isNotBlank()) return decodeGmailBase64(pData)
+            }
+            if (pMime.startsWith("text/html") && htmlFallback.isEmpty()) {
+                val pData = part.optJSONObject("body")?.optString("data").orEmpty()
+                if (pData.isNotBlank()) htmlFallback = stripSimpleHtml(decodeGmailBase64(pData))
+            }
+            if (pMime.startsWith("multipart/")) {
+                val nested = extractGmailBody(part)
+                if (nested.isNotBlank()) return nested
+            }
+        }
+        return htmlFallback
+    }
+
+    private fun decodeGmailBase64(encoded: String): String = runCatching {
+        val normalized = encoded.replace('-', '+').replace('_', '/').trim()
+        val bytes = Base64.decode(normalized, Base64.DEFAULT)
+        String(bytes, Charsets.UTF_8)
+    }.getOrDefault("")
+
+    private fun stripSimpleHtml(html: String): String = html
+        .replace(Regex("(?is)<(script|style)[^>]*>.*?</\\1>"), " ")
+        .replace(Regex("(?i)<br\\s*/?>|</p>|</div>|</li>"), "\n")
+        .replace(Regex("<[^>]+>"), " ")
+        .replace(Regex("[ \\t]+"), " ")
+        .replace(Regex("\\n{3,}"), "\n\n")
+        .trim()
+
     // --- Google Docs -----------------------------------------------------------------------------
 
     suspend fun listRecentDocs(
@@ -236,6 +391,118 @@ class GoogleWorkspaceTaskService(
             id = docId,
             title = cleanTitle,
             url = "https://docs.google.com/document/d/$docId/edit"
+        )
+    }
+
+    suspend fun findDocs(
+        accessToken: String,
+        query: String = "",
+        pageSize: Int = 10
+    ): List<WorkspaceDocItem> = withContext(Dispatchers.IO) {
+        val clean = query.trim().replace("'", "\\'")
+        val filter = buildString {
+            append("mimeType = '$DOC_MIME' and trashed = false")
+            if (clean.isNotEmpty()) append(" and name contains '$clean'")
+        }
+        val url = "$driveBaseUrl/files?q=${encode(filter)}&orderBy=modifiedTime%20desc&pageSize=${pageSize.coerceIn(1, 25)}&fields=files(id,name,webViewLink,modifiedTime)"
+        val resp = request(method = "GET", url = url, accessToken = accessToken)
+        val files = JSONObject(resp).optJSONArray("files") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until files.length()) {
+                val f = files.optJSONObject(i) ?: continue
+                val id = f.optString("id").trim()
+                if (id.isEmpty()) continue
+                add(
+                    WorkspaceDocItem(
+                        id = id,
+                        name = f.optString("name").ifBlank { "Untitled Doc" },
+                        webViewLink = f.optString("webViewLink").takeIf { it.isNotBlank() }
+                            ?: "https://docs.google.com/document/d/$id/edit",
+                        modifiedTime = f.optString("modifiedTime").takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun readDocument(
+        accessToken: String,
+        documentId: String
+    ): ReadDocResult = withContext(Dispatchers.IO) {
+        val cleanId = documentId.trim()
+        require(cleanId.isNotEmpty()) { "Document ID is required." }
+        val resp = request(
+            method = "GET",
+            url = "$docsBaseUrl/documents/${encode(cleanId)}",
+            accessToken = accessToken
+        )
+        val obj = JSONObject(resp)
+        val title = obj.optString("title").ifBlank { "Untitled Doc" }
+        val sb = StringBuilder()
+        val bodyContent = obj.optJSONObject("body")?.optJSONArray("content") ?: JSONArray()
+        for (i in 0 until bodyContent.length()) {
+            val elem = bodyContent.optJSONObject(i) ?: continue
+            val para = elem.optJSONObject("paragraph") ?: continue
+            val pElements = para.optJSONArray("elements") ?: continue
+            for (j in 0 until pElements.length()) {
+                val text = pElements.optJSONObject(j)?.optJSONObject("textRun")?.optString("content").orEmpty()
+                if (text.isNotEmpty()) sb.append(text)
+            }
+        }
+        val full = sb.toString()
+        ReadDocResult(
+            id = cleanId,
+            title = title,
+            content = full.take(10_000),
+            truncated = full.length > 10_000,
+            url = "https://docs.google.com/document/d/$cleanId/edit"
+        )
+    }
+
+    suspend fun appendTextToDocument(
+        accessToken: String,
+        documentId: String,
+        text: String
+    ): CreatedDocResult = withContext(Dispatchers.IO) {
+        val cleanId = documentId.trim()
+        require(cleanId.isNotEmpty()) { "Document ID is required." }
+        require(text.isNotBlank()) { "Text to append cannot be empty." }
+        val docResp = request(
+            method = "GET",
+            url = "$docsBaseUrl/documents/${encode(cleanId)}",
+            accessToken = accessToken
+        )
+        val obj = JSONObject(docResp)
+        val title = obj.optString("title").ifBlank { "Untitled Doc" }
+        val bodyContent = obj.optJSONObject("body")?.optJSONArray("content") ?: JSONArray()
+        var endIndex = 1
+        if (bodyContent.length() > 0) {
+            val last = bodyContent.optJSONObject(bodyContent.length() - 1)
+            endIndex = (last?.optInt("endIndex", 2) ?: 2) - 1
+            if (endIndex < 1) endIndex = 1
+        }
+        val prefix = if (endIndex > 1) "\n" else ""
+        val batch = JSONObject().put(
+            "requests",
+            JSONArray().put(
+                JSONObject().put(
+                    "insertText",
+                    JSONObject()
+                        .put("location", JSONObject().put("index", endIndex))
+                        .put("text", prefix + text.trim())
+                )
+            )
+        ).toString()
+        request(
+            method = "POST",
+            url = "$docsBaseUrl/documents/${encode(cleanId)}:batchUpdate",
+            accessToken = accessToken,
+            body = batch
+        )
+        CreatedDocResult(
+            id = cleanId,
+            title = title,
+            url = "https://docs.google.com/document/d/$cleanId/edit"
         )
     }
 
@@ -334,6 +601,92 @@ class GoogleWorkspaceTaskService(
         )
     }
 
+    suspend fun findSpreadsheets(
+        accessToken: String,
+        query: String = "",
+        pageSize: Int = 10
+    ): List<WorkspaceSheetItem> = withContext(Dispatchers.IO) {
+        val clean = query.trim().replace("'", "\\'")
+        val filter = buildString {
+            append("mimeType = '$SHEET_MIME' and trashed = false")
+            if (clean.isNotEmpty()) append(" and name contains '$clean'")
+        }
+        val url = "$driveBaseUrl/files?q=${encode(filter)}&orderBy=modifiedTime%20desc&pageSize=${pageSize.coerceIn(1, 25)}&fields=files(id,name,webViewLink,modifiedTime)"
+        val resp = request(method = "GET", url = url, accessToken = accessToken)
+        val files = JSONObject(resp).optJSONArray("files") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until files.length()) {
+                val f = files.optJSONObject(i) ?: continue
+                val id = f.optString("id").trim()
+                if (id.isEmpty()) continue
+                add(
+                    WorkspaceSheetItem(
+                        id = id,
+                        name = f.optString("name").ifBlank { "Untitled Sheet" },
+                        webViewLink = f.optString("webViewLink").takeIf { it.isNotBlank() }
+                            ?: "https://docs.google.com/spreadsheets/d/$id/edit",
+                        modifiedTime = f.optString("modifiedTime").takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun readSpreadsheetValues(
+        accessToken: String,
+        spreadsheetId: String,
+        range: String = "Sheet1!A1:Z100"
+    ): ReadSheetResult = withContext(Dispatchers.IO) {
+        val cleanId = spreadsheetId.trim()
+        require(cleanId.isNotEmpty()) { "Spreadsheet ID is required." }
+        val cleanRange = range.trim().ifBlank { "Sheet1!A1:Z100" }
+        val resp = request(
+            method = "GET",
+            url = "$sheetsBaseUrl/spreadsheets/${encode(cleanId)}/values/${encode(cleanRange)}",
+            accessToken = accessToken
+        )
+        val obj = JSONObject(resp)
+        val rowsArr = obj.optJSONArray("values") ?: JSONArray()
+        val rows = buildList {
+            for (i in 0 until minOf(rowsArr.length(), 100)) {
+                val rowArr = rowsArr.optJSONArray(i) ?: continue
+                add(List(minOf(rowArr.length(), 30)) { col -> rowArr.optString(col) })
+            }
+        }
+        ReadSheetResult(
+            id = cleanId,
+            range = obj.optString("range", cleanRange),
+            values = rows,
+            url = "https://docs.google.com/spreadsheets/d/$cleanId/edit"
+        )
+    }
+
+    suspend fun writeSpreadsheetValues(
+        accessToken: String,
+        spreadsheetId: String,
+        range: String,
+        rows: List<List<String>>
+    ) = withContext(Dispatchers.IO) {
+        val cleanId = spreadsheetId.trim()
+        require(cleanId.isNotEmpty()) { "Spreadsheet ID is required." }
+        val cleanRange = range.trim().ifBlank { "Sheet1!A1" }
+        require(rows.isNotEmpty()) { "Provide at least one row of values." }
+        val valuesArr = JSONArray().apply {
+            rows.forEach { row -> put(JSONArray(row)) }
+        }
+        val payload = JSONObject()
+            .put("range", cleanRange)
+            .put("majorDimension", "ROWS")
+            .put("values", valuesArr)
+            .toString()
+        request(
+            method = "PUT",
+            url = "$sheetsBaseUrl/spreadsheets/${encode(cleanId)}/values/${encode(cleanRange)}?valueInputOption=USER_ENTERED",
+            accessToken = accessToken,
+            body = payload
+        )
+    }
+
     // --- Transport helpers -----------------------------------------------------------------------
 
     private fun request(
@@ -372,7 +725,7 @@ class GoogleWorkspaceTaskService(
                 val msg = runCatching {
                     JSONObject(text).optJSONObject("error")?.optString("message")
                 }.getOrNull()?.takeIf { !it.isNullOrBlank() }
-                throw IOException("Google Workspace API ($code): ${msg ?: text.take(220)}")
+                throw GoogleWorkspaceHttpException(code, "Google Workspace API ($code): ${msg ?: text.take(220)}")
             }
             text
         } finally {

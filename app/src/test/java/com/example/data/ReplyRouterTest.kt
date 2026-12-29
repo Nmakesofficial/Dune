@@ -62,9 +62,9 @@ class ReplyRouterTest {
     }
 
     @Test
-    fun keywordWebFlagIsKeptWhenAiSaysNoWeb() {
+    fun freeFormNewsQueryDefersWebDecisionToModelTools() {
         val ai = Classifier("CHAT" to false)
-        assertEquals(ReplyMode.CHAT to true, route("latest news about the election results today", ai))
+        assertEquals(ReplyMode.CHAT to false, route("latest news about the election results today", ai))
     }
 
     @Test
@@ -113,5 +113,17 @@ class ReplyRouterTest {
         assertEquals(ReplyMode.IMAGE_GEN, ReplyRouter.detectKeywordMode("/image a cat"))
         assertEquals(ReplyMode.IMAGE_GEN, ReplyRouter.detectKeywordMode("ارسم قطة"))
         assertEquals(ReplyMode.CHAT, ReplyRouter.detectKeywordMode("Tell me why the sky looks blue at noon"))
+        // Questions mentioning cities, hotels, restaurants, or people must stay in CHAT, not hijack into KNOWLEDGE cards.
+        assertEquals(ReplyMode.CHAT, ReplyRouter.detectKeywordMode("What is the weather in Dubai today?"))
+        assertEquals(ReplyMode.CHAT, ReplyRouter.detectKeywordMode("Is Four Seasons Riyadh good for conferences?"))
+        assertEquals(ReplyMode.CHAT, ReplyRouter.detectKeywordMode("Compare flights to Paris and London"))
+        assertEquals(ReplyMode.CHAT, ReplyRouter.detectKeywordMode("كم سعر فندق برج العرب الليلة؟"))
+        assertEquals(ReplyMode.CHAT, ReplyRouter.detectKeywordMode("Who is leading the league after Ronaldo scored?"))
+        assertEquals(ReplyMode.CHAT, ReplyRouter.detectKeywordMode("أفضل مطعم في القاهرة قريب من النيل"))
+        // Explicit slash commands still open the knowledge panel.
+        assertEquals(ReplyMode.KNOWLEDGE, ReplyRouter.detectKeywordMode("/wiki Cairo"))
+        assertEquals(ReplyMode.KNOWLEDGE, ReplyRouter.detectKeywordMode("/hotel Four Seasons"))
+        assertEquals(ReplyMode.CHAT, ReplyRouter.detectKeywordMode("Tell me about Dubai")
+            .takeIf { !KnowledgeSearchService.isKnowledgeQuery("Tell me about Dubai") })
     }
 }

@@ -20,48 +20,40 @@ import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Process-memory-only credentials vault for external connectors.
- * Tokens and API keys are NEVER written to disk, SharedPreferences, DataStore, or logs.
- * Always cleared on disconnect, sign-out, and account deletion.
+ * Encrypted credentials vault for external connectors backed by [ConnectorTokenVault]
+ * (Android Keystore AES-256-GCM, scoped per account).
+ * Never written in plaintext or logged; cleared on disconnect, sign-out, and account deletion.
  */
 object ExternalConnectorCredentials {
-    private val store = ConcurrentHashMap<String, String>()
-
-    private const val KEY_GITHUB_TOKEN = "github_pat"
-    private const val KEY_FIREBASE_TOKEN = "firebase_oauth"
-    private const val KEY_FIREBASE_API_KEY = "firebase_api_key"
-    private const val KEY_MAPS_API_KEY = "maps_api_key"
+    private const val PREFIX = "ext:"
+    private const val KEY_GITHUB_TOKEN = "${PREFIX}github_pat"
+    private const val KEY_FIREBASE_TOKEN = "${PREFIX}firebase_oauth"
+    private const val KEY_FIREBASE_API_KEY = "${PREFIX}firebase_api_key"
+    private const val KEY_MAPS_API_KEY = "${PREFIX}maps_api_key"
 
     var gitHubToken: String?
-        get() = store[KEY_GITHUB_TOKEN]?.takeIf { it.isNotBlank() }
-        set(value) {
-            if (value.isNullOrBlank()) store.remove(KEY_GITHUB_TOKEN)
-            else store[KEY_GITHUB_TOKEN] = value.trim()
-        }
+        get() = ConnectorTokenVault.get(KEY_GITHUB_TOKEN)
+        set(value) = ConnectorTokenVault.put(KEY_GITHUB_TOKEN, value)
 
     var firebaseToken: String?
-        get() = store[KEY_FIREBASE_TOKEN]?.takeIf { it.isNotBlank() }
-        set(value) {
-            if (value.isNullOrBlank()) store.remove(KEY_FIREBASE_TOKEN)
-            else store[KEY_FIREBASE_TOKEN] = value.trim()
-        }
+        get() = ConnectorTokenVault.get(KEY_FIREBASE_TOKEN)
+        set(value) = ConnectorTokenVault.put(KEY_FIREBASE_TOKEN, value)
 
     var firebaseApiKey: String?
-        get() = store[KEY_FIREBASE_API_KEY]?.takeIf { it.isNotBlank() }
-        set(value) {
-            if (value.isNullOrBlank()) store.remove(KEY_FIREBASE_API_KEY)
-            else store[KEY_FIREBASE_API_KEY] = value.trim()
-        }
+        get() = ConnectorTokenVault.get(KEY_FIREBASE_API_KEY)
+        set(value) = ConnectorTokenVault.put(KEY_FIREBASE_API_KEY, value)
 
     var googleMapsApiKey: String?
-        get() = store[KEY_MAPS_API_KEY]?.takeIf { it.isNotBlank() }
-        set(value) {
-            if (value.isNullOrBlank()) store.remove(KEY_MAPS_API_KEY)
-            else store[KEY_MAPS_API_KEY] = value.trim()
-        }
+        get() = ConnectorTokenVault.get(KEY_MAPS_API_KEY)
+        set(value) = ConnectorTokenVault.put(KEY_MAPS_API_KEY, value)
+
+    fun isGitHubExpired(): Boolean = ConnectorTokenVault.isExpired(KEY_GITHUB_TOKEN)
+    fun isFirebaseExpired(): Boolean = ConnectorTokenVault.isExpired(KEY_FIREBASE_TOKEN)
+    fun markGitHubExpired() = ConnectorTokenVault.markExpired(KEY_GITHUB_TOKEN)
+    fun markFirebaseExpired() = ConnectorTokenVault.markExpired(KEY_FIREBASE_TOKEN)
 
     fun clearAll() {
-        store.clear()
+        ConnectorTokenVault.removeByPrefix(PREFIX)
     }
 }
 

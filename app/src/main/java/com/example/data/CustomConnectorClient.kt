@@ -17,28 +17,30 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Process-memory-only vault for Custom Connector auth tokens / API keys.
- * Tokens are NEVER persisted to disk, saved instance state, or logs.
- * Cleared on disconnect, connector removal, sign-out, and account deletion.
+ * Encrypted vault for Custom Connector auth tokens / API keys backed by [ConnectorTokenVault].
+ * Never stored in plaintext or logged; cleared on disconnect, removal, sign-out, and account deletion.
  */
 object CustomConnectorTokenRegistry {
-    private val tokens = ConcurrentHashMap<String, String>()
+    private const val PREFIX = "custom:"
 
-    fun putToken(connectorId: String, token: String?) {
-        val clean = token?.trim().orEmpty()
-        if (clean.isEmpty()) tokens.remove(connectorId) else tokens[connectorId] = clean
+    fun putToken(connectorId: String, token: String?, expiresAtMs: Long = 0L) {
+        ConnectorTokenVault.put("$PREFIX$connectorId", token, expiresAtMs)
     }
 
-    fun getToken(connectorId: String): String? = tokens[connectorId]?.takeIf { it.isNotBlank() }
+    fun getToken(connectorId: String): String? = ConnectorTokenVault.get("$PREFIX$connectorId")
 
-    fun hasToken(connectorId: String): Boolean = !getToken(connectorId).isNullOrBlank()
+    fun hasToken(connectorId: String): Boolean = ConnectorTokenVault.hasValid("$PREFIX$connectorId")
+
+    fun isExpired(connectorId: String): Boolean = ConnectorTokenVault.isExpired("$PREFIX$connectorId")
+
+    fun markExpired(connectorId: String) = ConnectorTokenVault.markExpired("$PREFIX$connectorId")
 
     fun removeToken(connectorId: String) {
-        tokens.remove(connectorId)
+        ConnectorTokenVault.remove("$PREFIX$connectorId")
     }
 
     fun clearAll() {
-        tokens.clear()
+        ConnectorTokenVault.removeByPrefix(PREFIX)
     }
 }
 

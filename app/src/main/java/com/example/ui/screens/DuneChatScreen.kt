@@ -164,6 +164,7 @@ import com.example.ui.theme.containsArabicScript
 import com.example.ui.theme.isDominantlyArabic
 import com.example.viewmodel.ChatViewModel
 import com.example.voice.SpeechAssistant
+import com.example.voice.VoiceLoopPolicy
 import com.example.voice.VoiceSentenceStreamer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -250,7 +251,11 @@ fun DuneChatScreen(
     // Generation only stops when the user explicitly taps Stop (in-app or in the background notification).
 
     // Centralized AI Security Gateway hook: no chat prompt or checkout action bypasses the policy engine
-    fun dispatchThroughSecurityGateway(promptText: String, onAllowed: () -> Unit) {
+    fun dispatchThroughSecurityGateway(
+        promptText: String,
+        onBlocked: (() -> Unit)? = null,
+        onAllowed: () -> Unit
+    ) {
         val trimmed = promptText.trim()
         if (trimmed.isEmpty()) {
             onAllowed()
@@ -259,6 +264,7 @@ fun DuneChatScreen(
         when (val decision = securityViewModel.evaluateChatPrompt(trimmed)) {
             is PolicyEvaluationResult.Allow -> onAllowed()
             is PolicyEvaluationResult.Deny -> {
+                onBlocked?.invoke()
                 scope.launch {
                     snackbarHostState.showSnackbar(
                         if (isArabicUi) decision.reasonAr else decision.reasonEn
@@ -266,6 +272,7 @@ fun DuneChatScreen(
                 }
             }
             is PolicyEvaluationResult.RequireParentApproval -> {
+                onBlocked?.invoke()
                 if (securityState.isOffline || securityState.family == null) {
                     scope.launch {
                         snackbarHostState.showSnackbar(
@@ -348,12 +355,12 @@ fun DuneChatScreen(
             @Volatile var activeTurnTag: String? = null
             @Volatile var streamStarted: Boolean = false
             @Volatile var autoResumeJob: Job? = null
-            @Volatile var consecutiveSilenceCount: Int = 0
-            @Volatile var consecutiveRecognizerErrors: Int = 0
+            @Volatile var lastAcceptedTranscript: String? = null
+            @Volatile var lastAcceptedAtMs: Long = 0L
+            val policy = VoiceLoopPolicy()
             val streamer = VoiceSentenceStreamer()
             fun resetRetries() {
-                consecutiveSilenceCount = 0
-                consecutiveRecognizerErrors = 0
+                policy.reset()
             }
             fun cancelAll() {
                 activeTurnTag = null
@@ -367,44 +374,47 @@ fun DuneChatScreen(
 
     fun scheduleVoiceAutoResume(
         assistant: SpeechAssistant,
-        delayMs: Long = 280L,
+        delayMs: Long = VoiceLoopPolicy.DEFAULT_POST_TTS_RESUME_DELAY_MS,
         isSilenceRetry: Boolean = false,
         isErrorRetry: Boolean = false,
         errorFallbackMessage: String? = null
     ) {
-        val maxSilenceRetries = 8
-        val maxErrorRetries = 3
-        if (isSilenceRetry) {
-            liveVoiceTurn.consecutiveSilenceCount++
-            if (liveVoiceTurn.consecutiveSilenceCount > maxSilenceRetries) {
-                liveVoiceTurn.autoResumeJob?.cancel()
-                liveVoiceTurn.autoResumeJob = null
-                if (viewModel.uiState.value.isVoiceModeOpen) {
-                    viewModel.updateVoiceState(VoiceSessionState.Idle)
+        val resolvedDelayMs = when {
+            isSilenceRetry -> when (val decision = liveVoiceTurn.policy.onSilenceTimeout(delayMs)) {
+                is VoiceLoopPolicy.Decision.ResumeListening -> decision.delayMs
+                VoiceLoopPolicy.Decision.PauseToIdle -> {
+                    liveVoiceTurn.autoResumeJob?.cancel()
+                    liveVoiceTurn.autoResumeJob = null
+                    if (viewModel.uiState.value.isVoiceModeOpen) {
+                        viewModel.updateVoiceState(VoiceSessionState.Idle)
+                    }
+                    return
                 }
-                return
+                VoiceLoopPolicy.Decision.StopWithError -> return
             }
-        }
-        if (isErrorRetry) {
-            liveVoiceTurn.consecutiveRecognizerErrors++
-            if (liveVoiceTurn.consecutiveRecognizerErrors > maxErrorRetries) {
-                liveVoiceTurn.autoResumeJob?.cancel()
-                liveVoiceTurn.autoResumeJob = null
-                if (viewModel.uiState.value.isVoiceModeOpen) {
-                    viewModel.updateVoiceState(
-                        VoiceSessionState.Error(errorFallbackMessage ?: voiceUnavailableText)
-                    )
+            isErrorRetry -> when (val decision = liveVoiceTurn.policy.onTransientRecognizerError()) {
+                is VoiceLoopPolicy.Decision.ResumeListening -> maxOf(delayMs, decision.delayMs)
+                VoiceLoopPolicy.Decision.StopWithError -> {
+                    liveVoiceTurn.autoResumeJob?.cancel()
+                    liveVoiceTurn.autoResumeJob = null
+                    if (viewModel.uiState.value.isVoiceModeOpen) {
+                        viewModel.updateVoiceState(
+                            VoiceSessionState.Error(errorFallbackMessage ?: voiceUnavailableText)
+                        )
+                    }
+                    return
                 }
-                return
+                VoiceLoopPolicy.Decision.PauseToIdle -> return
             }
+            else -> delayMs
         }
 
         liveVoiceTurn.autoResumeJob?.cancel()
         liveVoiceTurn.autoResumeJob = scope.launch {
-            delay(delayMs)
+            delay(resolvedDelayMs)
             // Wait briefly if the previous reply is still finishing trailing cleanup so Turn 2+ never drops.
             var waitedMs = 0L
-            while (viewModel.uiState.value.isGenerating && waitedMs < 2_000L) {
+            while (viewModel.uiState.value.isGenerating && waitedMs < 3_000L) {
                 delay(100L)
                 waitedMs += 100L
             }
@@ -430,6 +440,8 @@ fun DuneChatScreen(
         if (cleaned.isEmpty()) return
         liveVoiceTurn.cancelAll()
         liveVoiceTurn.resetRetries()
+        liveVoiceTurn.lastAcceptedTranscript = cleaned
+        liveVoiceTurn.lastAcceptedAtMs = System.currentTimeMillis()
         // Never silently drop a user's voice turn if a previous reply is still wrapping up.
         if (viewModel.uiState.value.isGenerating) {
             viewModel.stopGenerating()
@@ -443,76 +455,86 @@ fun DuneChatScreen(
         viewModel.sendVoiceTranscript(
             transcript = cleaned,
             onVoiceStreamDelta = { accumulated ->
-                if (liveVoiceTurn.activeTurnTag != turnTag) return@sendVoiceTranscript
-                val latest = viewModel.uiState.value
-                if (!latest.isVoiceModeOpen) return@sendVoiceTranscript
-                val prefs = latest.preferences
-                // Live Voice Mode should always speak replies aloud, independent of text-chat auto-read.
-                val readySentences = liveVoiceTurn.streamer.push(accumulated)
-                if (readySentences.isNotEmpty()) {
-                    if (!liveVoiceTurn.streamStarted) {
-                        liveVoiceTurn.streamStarted = true
-                        val langTag = if (containsArabicScript(accumulated)) {
-                            "ar-SA"
-                        } else {
-                            prefs.resolvedVoiceLanguage().speechTag
+                scope.launch(Dispatchers.Main.immediate) {
+                    if (liveVoiceTurn.activeTurnTag != turnTag) return@launch
+                    val latest = viewModel.uiState.value
+                    if (!latest.isVoiceModeOpen) return@launch
+                    val prefs = latest.preferences
+                    // Live Voice Mode always speaks replies aloud, independent of text-chat auto-read.
+                    val readySentences = liveVoiceTurn.streamer.push(accumulated)
+                    if (readySentences.isNotEmpty()) {
+                        if (!liveVoiceTurn.streamStarted) {
+                            liveVoiceTurn.streamStarted = true
+                            val langTag = if (containsArabicScript(accumulated)) {
+                                "ar-SA"
+                            } else {
+                                prefs.resolvedVoiceLanguage().speechTag
+                            }
+                            viewModel.setPaperPlayback(null, -1)
+                            viewModel.setSpeakingMessageId(turnTag)
+                            assistant.beginStreamSpeech(
+                                tagId = turnTag,
+                                languageTag = langTag,
+                                preset = prefs.voicePreset,
+                                pace = prefs.voicePace
+                            )
                         }
-                        viewModel.setPaperPlayback(null, -1)
-                        viewModel.setSpeakingMessageId(turnTag)
-                        assistant.beginStreamSpeech(
-                            tagId = turnTag,
-                            languageTag = langTag,
-                            preset = prefs.voicePreset,
-                            pace = prefs.voicePace
-                        )
+                        readySentences.forEach { sentence ->
+                            assistant.enqueueStreamSentence(turnTag, sentence)
+                        }
                     }
-                    readySentences.forEach { sentence ->
-                        assistant.enqueueStreamSentence(turnTag, sentence)
-                    }
+                    viewModel.updateVoiceState(VoiceSessionState.Speaking(accumulated))
                 }
-                viewModel.updateVoiceState(VoiceSessionState.Speaking(accumulated))
             },
             onReplyReady = { reply ->
-                if (liveVoiceTurn.activeTurnTag != turnTag) return@sendVoiceTranscript
-                val latest = viewModel.uiState.value
-                val prefs = latest.preferences
-                if (latest.isVoiceModeOpen) {
-                    val tailSentences = liveVoiceTurn.streamer.flush(reply.text)
-                    if (!liveVoiceTurn.streamStarted) {
-                        liveVoiceTurn.streamStarted = true
-                        val langTag = if (reply.isArabicReply) {
-                            "ar-SA"
-                        } else {
-                            prefs.resolvedVoiceLanguage().speechTag
+                scope.launch(Dispatchers.Main.immediate) {
+                    if (liveVoiceTurn.activeTurnTag != turnTag) return@launch
+                    val latest = viewModel.uiState.value
+                    val prefs = latest.preferences
+                    if (latest.isVoiceModeOpen) {
+                        val tailSentences = liveVoiceTurn.streamer.flush(reply.text)
+                        if (!liveVoiceTurn.streamStarted) {
+                            liveVoiceTurn.streamStarted = true
+                            val langTag = if (reply.isArabicReply) {
+                                "ar-SA"
+                            } else {
+                                prefs.resolvedVoiceLanguage().speechTag
+                            }
+                            viewModel.setPaperPlayback(null, -1)
+                            viewModel.setSpeakingMessageId(turnTag)
+                            assistant.beginStreamSpeech(
+                                tagId = turnTag,
+                                languageTag = langTag,
+                                preset = prefs.voicePreset,
+                                pace = prefs.voicePace
+                            )
                         }
-                        viewModel.setPaperPlayback(null, -1)
-                        viewModel.setSpeakingMessageId(turnTag)
-                        assistant.beginStreamSpeech(
-                            tagId = turnTag,
-                            languageTag = langTag,
-                            preset = prefs.voicePreset,
-                            pace = prefs.voicePace
-                        )
+                        tailSentences.forEach { sentence ->
+                            assistant.enqueueStreamSentence(turnTag, sentence)
+                        }
+                        viewModel.updateVoiceState(VoiceSessionState.Speaking(reply.text))
+                        assistant.finalizeStreamSpeech(turnTag)
+                    } else {
+                        liveVoiceTurn.cancelAll()
                     }
-                    tailSentences.forEach { sentence ->
-                        assistant.enqueueStreamSentence(turnTag, sentence)
-                    }
-                    viewModel.updateVoiceState(VoiceSessionState.Speaking(reply.text))
-                    assistant.finalizeStreamSpeech(turnTag)
-                } else {
-                    liveVoiceTurn.cancelAll()
                 }
             },
             onVoiceTurnFailed = { reason ->
-                if (liveVoiceTurn.activeTurnTag != turnTag) return@sendVoiceTranscript
-                liveVoiceTurn.cancelAll()
-                assistant.stopSpeaking(notifyListener = false)
-                viewModel.setSpeakingMessageId(null)
-                if (viewModel.uiState.value.isVoiceModeOpen) {
-                    if (reason.isNotBlank()) {
-                        viewModel.updateVoiceState(VoiceSessionState.Error(reason))
-                    } else {
-                        viewModel.updateVoiceState(VoiceSessionState.Idle)
+                scope.launch(Dispatchers.Main.immediate) {
+                    if (liveVoiceTurn.activeTurnTag != turnTag) return@launch
+                    liveVoiceTurn.cancelAll()
+                    assistant.stopSpeaking(notifyListener = false)
+                    viewModel.setSpeakingMessageId(null)
+                    if (viewModel.uiState.value.isVoiceModeOpen) {
+                        if (reason.isNotBlank()) {
+                            viewModel.updateVoiceState(VoiceSessionState.Error(reason))
+                        } else {
+                            // Transient/empty drop (e.g. interrupted turn): stay in continuous conversation.
+                            scheduleVoiceAutoResume(
+                                assistant = assistant,
+                                delayMs = VoiceLoopPolicy.DEFAULT_SILENCE_RESUME_DELAY_MS
+                            )
+                        }
                     }
                 }
             }
@@ -526,9 +548,11 @@ fun DuneChatScreen(
             onPartialResult = { partial ->
                 val state = viewModel.uiState.value
                 if (state.isVoiceModeOpen) {
-                    liveVoiceTurn.resetRetries()
-                    val prevAmp = (state.voiceState as? VoiceSessionState.Listening)?.amplitude ?: 0.25f
-                    viewModel.updateVoiceState(VoiceSessionState.Listening(partial, prevAmp))
+                    if (liveVoiceTurn.policy.shouldAcceptPartial(liveVoiceTurn.activeTurnTag != null, true)) {
+                        liveVoiceTurn.resetRetries()
+                        val prevAmp = (state.voiceState as? VoiceSessionState.Listening)?.amplitude ?: 0.25f
+                        viewModel.updateVoiceState(VoiceSessionState.Listening(partial, prevAmp))
+                    }
                 } else if (state.isDictatingInline) {
                     viewModel.applyDictationText(partial, isFinal = false)
                 }
@@ -536,8 +560,26 @@ fun DuneChatScreen(
             onFinalResult = { finalText ->
                 val state = viewModel.uiState.value
                 if (state.isVoiceModeOpen) {
+                    val accepted = liveVoiceTurn.policy.shouldAcceptFinal(
+                        transcript = finalText,
+                        activeTurnTag = liveVoiceTurn.activeTurnTag,
+                        lastAcceptedTranscript = liveVoiceTurn.lastAcceptedTranscript,
+                        lastAcceptedAtMs = liveVoiceTurn.lastAcceptedAtMs,
+                        nowMs = System.currentTimeMillis()
+                    )
+                    if (!accepted) return@SpeechAssistant
                     liveVoiceTurn.resetRetries()
-                    dispatchThroughSecurityGateway(finalText) {
+                    dispatchThroughSecurityGateway(
+                        promptText = finalText,
+                        onBlocked = {
+                            if (viewModel.uiState.value.isVoiceModeOpen) {
+                                scheduleVoiceAutoResume(
+                                    assistant = assistantRef,
+                                    delayMs = 500L
+                                )
+                            }
+                        }
+                    ) {
                         dispatchRealtimeVoiceTurn(finalText, assistantRef)
                     }
                 } else {
@@ -552,7 +594,10 @@ fun DuneChatScreen(
             },
             onAmplitudeChanged = { amp ->
                 val state = viewModel.uiState.value
-                if (state.isVoiceModeOpen && state.voiceState is VoiceSessionState.Listening) {
+                if (state.isVoiceModeOpen &&
+                    liveVoiceTurn.activeTurnTag == null &&
+                    state.voiceState is VoiceSessionState.Listening
+                ) {
                     viewModel.updateVoiceState(state.voiceState.copy(amplitude = amp))
                 }
             },
@@ -565,6 +610,7 @@ fun DuneChatScreen(
                     else -> voiceUnavailableText
                 }
                 if (state.isVoiceModeOpen) {
+                    if (liveVoiceTurn.activeTurnTag != null) return@SpeechAssistant
                     when (errorCode) {
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                             liveVoiceTurn.cancelAll()
@@ -575,17 +621,17 @@ fun DuneChatScreen(
                             // Keep hands-free conversations open across quiet pauses.
                             scheduleVoiceAutoResume(
                                 assistant = assistantRef,
-                                delayMs = 300L,
+                                delayMs = VoiceLoopPolicy.DEFAULT_SILENCE_RESUME_DELAY_MS,
                                 isSilenceRetry = true
                             )
                         }
                         SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
                         SpeechRecognizer.ERROR_CLIENT,
                         SpeechRecognizer.ERROR_AUDIO -> {
-                            // Silently recycle a fresh recognizer on transient Android speech errors.
+                            // Silently recycle a fresh recognizer with backoff on transient Android speech errors.
                             scheduleVoiceAutoResume(
                                 assistant = assistantRef,
-                                delayMs = 450L,
+                                delayMs = 400L,
                                 isErrorRetry = true,
                                 errorFallbackMessage = message
                             )
@@ -611,13 +657,16 @@ fun DuneChatScreen(
                             // Empty final result: keep listening smoothly instead of dropping dead.
                             scheduleVoiceAutoResume(
                                 assistant = assistantRef,
-                                delayMs = 300L,
+                                delayMs = VoiceLoopPolicy.DEFAULT_SILENCE_RESUME_DELAY_MS,
                                 isSilenceRetry = true
                             )
                         }
                         is VoiceSessionState.Processing -> {
                             if (!state.isGenerating) {
-                                viewModel.updateVoiceState(VoiceSessionState.Idle)
+                                scheduleVoiceAutoResume(
+                                    assistant = assistantRef,
+                                    delayMs = VoiceLoopPolicy.DEFAULT_SILENCE_RESUME_DELAY_MS
+                                )
                             }
                         }
                         else -> Unit
@@ -669,22 +718,29 @@ fun DuneChatScreen(
                 if (state.speakingMessageId == finishedId || finishedId == null) {
                     viewModel.setSpeakingMessageId(null)
                 }
+                val canListen = assistantRef.hasRecordAudioPermission() && assistantRef.isRecognitionAvailable()
+                val shouldResume = liveVoiceTurn.policy.shouldAutoResumeAfterTts(
+                    finishedId = finishedId,
+                    activeTurnTag = liveVoiceTurn.activeTurnTag,
+                    isVoiceModeOpen = state.isVoiceModeOpen,
+                    isSpeakingState = state.voiceState is VoiceSessionState.Speaking,
+                    canListen = canListen
+                )
                 val isCompletedVoiceTurn = finishedId != null && finishedId == liveVoiceTurn.activeTurnTag
-                if (isCompletedVoiceTurn) {
+                if (isCompletedVoiceTurn || (finishedId == null && state.voiceState is VoiceSessionState.Speaking)) {
                     liveVoiceTurn.activeTurnTag = null
                     liveVoiceTurn.streamStarted = false
+                    liveVoiceTurn.streamer.reset()
                 }
-                if (state.isVoiceModeOpen && (state.voiceState is VoiceSessionState.Speaking || isCompletedVoiceTurn)) {
-                    if (isCompletedVoiceTurn &&
-                        assistantRef.hasRecordAudioPermission() &&
-                        assistantRef.isRecognitionAvailable()
-                    ) {
-                        // Hands-free continuous conversation: brief echo-guard pause, wait for any
-                        // trailing reply cleanup, then reopen a fresh recognizer automatically.
-                        scheduleVoiceAutoResume(assistant = assistantRef, delayMs = 280L)
-                    } else if (state.voiceState is VoiceSessionState.Speaking) {
-                        viewModel.updateVoiceState(VoiceSessionState.Idle)
-                    }
+                if (shouldResume) {
+                    // Hands-free continuous conversation: brief echo-guard pause, wait for any
+                    // trailing reply cleanup, then reopen a fresh recognizer automatically.
+                    scheduleVoiceAutoResume(
+                        assistant = assistantRef,
+                        delayMs = VoiceLoopPolicy.DEFAULT_POST_TTS_RESUME_DELAY_MS
+                    )
+                } else if (state.isVoiceModeOpen && state.voiceState is VoiceSessionState.Speaking && !canListen) {
+                    viewModel.updateVoiceState(VoiceSessionState.Idle)
                 }
             },
             onVoicesLoaded = viewModel::setAvailableSystemVoices
@@ -2153,6 +2209,99 @@ fun DuneChatScreen(
                 isArabic = isArabicUi,
                 onConnect = viewModel::connectGitHub,
                 onDismiss = viewModel::dismissGitHubPatSheet
+            )
+        }
+
+        // Confirmation gate dialog before any connector send, edit, or delete action
+        uiState.pendingConnectorConfirmation?.let { pending ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { viewModel.rejectPendingConnectorAction(pending.id) },
+                title = {
+                    androidx.compose.material3.Text(
+                        text = if (isArabicUi) {
+                            if (pending.isDestructive) "تأكيد إجراء حذف (${pending.connector.displayName})"
+                            else "تأكيد إجراء (${pending.connector.displayName})"
+                        } else {
+                            if (pending.isDestructive) "Confirm delete (${pending.connector.displayName})"
+                            else "Confirm action (${pending.connector.displayName})"
+                        }
+                    )
+                },
+                text = {
+                    androidx.compose.foundation.layout.Column {
+                        androidx.compose.material3.Text(
+                            text = pending.summary,
+                            style = androidx.compose.material3.MaterialTheme.typography.titleSmall
+                        )
+                        if (pending.preview.isNotBlank()) {
+                            androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
+                            androidx.compose.material3.Text(
+                                text = pending.preview,
+                                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.Button(
+                        onClick = { viewModel.approvePendingConnectorAction(pending.id) },
+                        modifier = Modifier.testTag("connector_confirm_approve_button")
+                    ) {
+                        androidx.compose.material3.Text(if (isArabicUi) "تأكيد" else "Confirm")
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { viewModel.rejectPendingConnectorAction(pending.id) },
+                        modifier = Modifier.testTag("connector_confirm_cancel_button")
+                    ) {
+                        androidx.compose.material3.Text(if (isArabicUi) "إلغاء" else "Cancel")
+                    }
+                }
+            )
+        }
+
+        // Offer to connect or reconnect a connector when the model calls offer_connect_connector
+        uiState.pendingConnectOffer?.let { offer ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = viewModel::dismissConnectOffer,
+                title = {
+                    androidx.compose.material3.Text(
+                        text = if (isArabicUi) {
+                            if (offer.isExpired) "إعادة ربط ${offer.connector.displayName}"
+                            else "ربط ${offer.connector.displayName}"
+                        } else {
+                            if (offer.isExpired) "Reconnect ${offer.connector.displayName}"
+                            else "Connect ${offer.connector.displayName}"
+                        }
+                    )
+                },
+                text = {
+                    androidx.compose.material3.Text(text = offer.reason)
+                },
+                confirmButton = {
+                    androidx.compose.material3.Button(
+                        onClick = viewModel::acceptConnectOffer,
+                        modifier = Modifier.testTag("connector_offer_connect_button")
+                    ) {
+                        androidx.compose.material3.Text(
+                            if (isArabicUi) {
+                                if (offer.isExpired) "إعادة الربط" else "ربط الآن"
+                            } else {
+                                if (offer.isExpired) "Reconnect" else "Connect"
+                            }
+                        )
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = viewModel::dismissConnectOffer,
+                        modifier = Modifier.testTag("connector_offer_dismiss_button")
+                    ) {
+                        androidx.compose.material3.Text(if (isArabicUi) "ليس الآن" else "Not now")
+                    }
+                }
             )
         }
 

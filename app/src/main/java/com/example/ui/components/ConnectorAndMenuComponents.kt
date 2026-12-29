@@ -249,63 +249,25 @@ fun ConnectorCircleBadge(
                 }
             }
             WorkspaceConnector.GITHUB -> {
-                Canvas(
+                Image(
+                    painter = painterResource(R.drawable.ic_connector_github),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    colorFilter = ColorFilter.tint(Color.White),
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(size * 0.24f)
-                ) {
-                    val w = this.size.width
-                    val h = this.size.height
-                    val stroke = Stroke(
-                        width = (w * 0.14f).coerceAtLeast(1.5f),
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    )
-                    // Minimal crisp git-branch emblem
-                    drawLine(
-                        color = Color.White,
-                        start = Offset(w * 0.30f, h * 0.28f),
-                        end = Offset(w * 0.30f, h * 0.72f),
-                        strokeWidth = stroke.width,
-                        cap = StrokeCap.Round
-                    )
-                    val curve = Path().apply {
-                        moveTo(w * 0.70f, h * 0.30f)
-                        cubicTo(w * 0.70f, h * 0.58f, w * 0.30f, h * 0.48f, w * 0.30f, h * 0.72f)
-                    }
-                    drawPath(curve, color = Color.White, style = stroke)
-                    drawCircle(Color.White, radius = w * 0.13f, center = Offset(w * 0.30f, h * 0.22f))
-                    drawCircle(Color.White, radius = w * 0.13f, center = Offset(w * 0.70f, h * 0.24f))
-                    drawCircle(Color.White, radius = w * 0.13f, center = Offset(w * 0.30f, h * 0.78f))
-                }
+                        .padding(size * 0.16f)
+                )
             }
             WorkspaceConnector.GMAIL -> {
-                Canvas(
+                Image(
+                    painter = painterResource(R.drawable.ic_connector_gmail),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(size * 0.22f)
-                ) {
-                    val w = this.size.width
-                    val h = this.size.height
-                    val strokeW = (w * 0.14f).coerceAtLeast(1.8f)
-                    drawRoundRect(
-                        color = Color(0xFFEA4335),
-                        topLeft = Offset(w * 0.06f, h * 0.18f),
-                        size = Size(w * 0.88f, h * 0.64f),
-                        cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
-                        style = Stroke(width = strokeW)
-                    )
-                    val flap = Path().apply {
-                        moveTo(w * 0.10f, h * 0.24f)
-                        lineTo(w * 0.50f, h * 0.56f)
-                        lineTo(w * 0.90f, h * 0.24f)
-                    }
-                    drawPath(
-                        path = flap,
-                        color = Color(0xFFEA4335),
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                }
+                        .padding(size * 0.16f)
+                )
             }
             WorkspaceConnector.DOCS -> {
                 Canvas(

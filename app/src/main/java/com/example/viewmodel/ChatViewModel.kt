@@ -14,27 +14,39 @@ import com.example.data.ColabMcpAgentContext
 import com.example.data.ColabMcpClient
 import com.example.data.ColabMcpIntentHelper
 import com.example.data.ConnectorAction
+import com.example.data.ConnectorAvailabilityProvider
 import com.example.data.ConnectorCommand
+import com.example.data.ConnectorConfirmationGate
+import com.example.data.ConnectorConnectionStatus
+import com.example.data.ConnectorId
 import com.example.data.ConnectorIntentParser
 import com.example.data.ConnectorResult
+import com.example.data.ConnectorTokenVault
+import com.example.data.ConnectorToolResult
 import com.example.data.ConnectorsStore
 import com.example.data.CustomConnectorClient
 import com.example.data.CustomConnectorTemplateBuilder
 import com.example.data.CustomConnectorTokenRegistry
+import com.example.data.CustomConnectorTools
 import com.example.data.ExternalConnectorCredentials
 import com.example.data.FirebaseConnectorService
+import com.example.data.FirebaseFirestoreTools
 import com.example.data.GeminiAiErrorMapper
 import com.example.data.GeminiChatReplyRepository
 import com.example.data.GeminiRateLimitException
 import com.example.data.GitHubBranchPolicy
 import com.example.data.GitHubConnectorService
+import com.example.data.GitHubConnectorTools
 import com.example.data.GoogleDriveWorkspaceService
 import com.example.data.GoogleWorkspaceAuthManager
 import com.example.data.GoogleWorkspaceAuthStatus
+import com.example.data.GoogleWorkspaceConnectorTools
 import com.example.data.GoogleWorkspaceHttpException
 import com.example.data.GoogleWorkspaceTaskService
 import com.example.data.InputTooLargeException
 import com.example.data.MapsConnectorService
+import com.example.data.MapsConnectorTools
+import com.example.data.MapsLocationHelper
 import com.example.data.MarketDataService
 import com.example.data.NotebookFormatConverter
 import com.example.data.PartialStreamException
@@ -143,6 +155,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
     private var replyJob: Job? = null
+    @Volatile private var activeReplyGenerationId: Long = 0L
 
     /** uid whose chats are currently loaded; null while signed out or while switching accounts. */
     private val historyOwner = MutableStateFlow<String?>(null)
@@ -151,6 +164,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingWorkspaceUnavailableAction: ((String) -> Unit)? = null
     private var pendingTaskWorkspaceAction: (suspend (String) -> Unit)? = null
     private var pendingConsentScope: WorkspaceAuthScope = WorkspaceAuthScope.DRIVE_AND_COLAB
+    val connectorConfirmationGate = ConnectorConfirmationGate { pending ->
+        _uiState.update { it.copy(pendingConnectorConfirmation = pending) }
+    }
 
     private data class TurnOptions(
         val thinking: Boolean,
@@ -195,9 +211,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         historyOwner.value = null // pause autosave while the in-memory chats are swapped
         pendingTaskWorkspaceAction = null
         pendingConsentScope = WorkspaceAuthScope.DRIVE_AND_COLAB
-        WebsiteMcpTokenRegistry.clearAll()
-        ExternalConnectorCredentials.clearAll()
-        CustomConnectorTokenRegistry.clearAll()
+        connectorConfirmationGate.clearAll()
+        GoogleWorkspaceAuthManager.clearCachedToken(clearVault = false)
+        ConnectorTokenVault.setScope(normalized)
+        GoogleWorkspaceAuthManager.hydrateFromVault()
         browserController.clearAllSessionData()
         _uiState.update { it.withFreshChatContext(sessions = emptyList()) }
         if (normalized == null) return
@@ -205,27 +222,38 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val saved = chatHistoryStore.load(normalized)
             val savedTasks = aiTaskStore.load(normalized)
             val savedConnMeta = connectorsStore.load(normalized)
+            val restoredCustoms = savedConnMeta.customConnectors.map { item ->
+                val hasToken = CustomConnectorTokenRegistry.hasToken(item.id)
+                item.copy(hasTokenInSession = hasToken, isConnected = hasToken && item.tools.isNotEmpty())
+            }
+            val restoredSites = savedTasks.websites.map { site ->
+                site.copy(hasTokenInSession = WebsiteMcpTokenRegistry.hasToken(site.id))
+            }
             _uiState.update { state ->
                 // Keep anything the person already started while the saved chats were loading.
                 val extra = saved.filterNot { old -> state.sessions.any { it.id == old.id } }
                 state.copy(
                     sessions = (state.sessions + extra).sortedByDescending { it.updatedAtMillis },
                     aiTaskState = state.aiTaskState.copy(
-                        connectedWebsites = savedTasks.websites.ifEmpty { state.aiTaskState.connectedWebsites },
+                        connectedWebsites = restoredSites.ifEmpty { state.aiTaskState.connectedWebsites },
                         recentRuns = savedTasks.runs.ifEmpty { state.aiTaskState.recentRuns },
                         selectedWebsiteId = state.aiTaskState.selectedWebsiteId
-                            ?: savedTasks.websites.firstOrNull()?.id
+                            ?: restoredSites.firstOrNull()?.id
                     ),
                     connectorsState = state.connectorsState.copy(
+                        isGitHubConnected = ExternalConnectorCredentials.gitHubToken != null,
                         gitHubUsername = savedConnMeta.gitHubUsername,
                         selectedGitHubRepoFullName = savedConnMeta.selectedGitHubRepo.ifBlank { null },
                         selectedGitHubBranch = savedConnMeta.selectedGitHubBranch,
                         hasChosenGitHubTarget = savedConnMeta.hasChosenGitHubTarget,
+                        isFirebaseConnected = ExternalConnectorCredentials.firebaseToken != null ||
+                            ExternalConnectorCredentials.firebaseApiKey != null,
                         firebaseProjectId = savedConnMeta.firebaseProjectId,
                         firebaseCollection = savedConnMeta.firebaseCollection.ifBlank { "items" },
+                        isMapsCustomKeyActive = ExternalConnectorCredentials.googleMapsApiKey != null,
                         mapsLastQuery = savedConnMeta.mapsLastQuery,
-                        customConnectors = savedConnMeta.customConnectors,
-                        selectedCustomConnectorId = savedConnMeta.customConnectors.firstOrNull()?.id
+                        customConnectors = restoredCustoms,
+                        selectedCustomConnectorId = restoredCustoms.firstOrNull()?.id
                     )
                 )
             }
@@ -268,6 +296,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        ConnectorTokenVault.init(application)
+        GoogleWorkspaceAuthManager.hydrateFromVault()
         startHistoryAutosave()
         viewModelScope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
@@ -3192,6 +3222,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val activeStreamId = _uiState.value.streamingMessageId
         val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
         val stoppedNote = if (isAr) "تم إيقاف الرد." else "Generation stopped."
+        activeReplyGenerationId++
         replyJob?.cancel()
         replyJob = null
         GenerationKeepAliveService.onStopRequested = null
@@ -3829,6 +3860,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 currentState.aiTaskState.isGoogleTaskAuthorized
             )
 
+        val myGenerationId = ++activeReplyGenerationId
         replyJob?.cancel()
         val isArStart = containsArabic(text) || prefs.language == AppLanguage.ARABIC
         GenerationKeepAliveService.onStopRequested = { stopGenerating() }
@@ -3896,6 +3928,67 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 )
                 var emittedLiveProgress = false
+                val availabilityProvider = ConnectorAvailabilityProvider(
+                    statuses = buildConnectorStatuses(latestState),
+                    onOfferConnect = { offer ->
+                        _uiState.update { it.copy(pendingConnectOffer = offer) }
+                    }
+                )
+                val gitHubProvider = GitHubConnectorTools.createProvider(
+                    confirmationGate = connectorConfirmationGate,
+                    gitHubService = gitHubService,
+                    defaultRepoProvider = { _uiState.value.connectorsState.selectedGitHubRepo },
+                    onTokenExpired = {
+                        ExternalConnectorCredentials.markGitHubExpired()
+                        _uiState.update { st ->
+                            st.copy(connectorsState = st.connectorsState.copy(isGitHubConnected = false))
+                        }
+                    }
+                )
+                val gmailProvider = GoogleWorkspaceConnectorTools.createGmailProvider(
+                    confirmationGate = connectorConfirmationGate,
+                    taskService = workspaceTaskService
+                )
+                val docsProvider = GoogleWorkspaceConnectorTools.createDocsProvider(
+                    confirmationGate = connectorConfirmationGate,
+                    taskService = workspaceTaskService
+                )
+                val sheetsProvider = GoogleWorkspaceConnectorTools.createSheetsProvider(
+                    confirmationGate = connectorConfirmationGate,
+                    taskService = workspaceTaskService
+                )
+                val mapsProvider = MapsConnectorTools.createProvider(
+                    confirmationGate = connectorConfirmationGate,
+                    mapsService = mapsService,
+                    locationProvider = { MapsLocationHelper.getLastKnownLocation(getApplication()) }
+                )
+                val firebaseProvider = FirebaseFirestoreTools.createProvider(
+                    confirmationGate = connectorConfirmationGate,
+                    defaultProjectIdProvider = { _uiState.value.connectorsState.firebaseProjectId },
+                    onTokenExpired = {
+                        ExternalConnectorCredentials.markFirebaseExpired()
+                        _uiState.update { st ->
+                            st.copy(connectorsState = st.connectorsState.copy(isFirebaseConnected = false))
+                        }
+                    }
+                )
+                val customConnectorProvider = CustomConnectorTools.createProvider(
+                    confirmationGate = connectorConfirmationGate,
+                    connectorsProvider = { _uiState.value.connectorsState.customConnectors },
+                    client = customConnectorClient,
+                    onToolsDiscovered = { id, label, tools ->
+                        _uiState.update { st ->
+                            st.copy(
+                                connectorsState = st.connectorsState.copy(
+                                    customConnectors = st.connectorsState.customConnectors.map { c ->
+                                        if (c.id == id) c.copy(isConnected = true, serverLabel = label, tools = tools) else c
+                                    }
+                                )
+                            )
+                        }
+                        persistConnectorMetadata()
+                    }
+                )
                 val reply = replyRepository.generateReply(
                     userText = promptForModel,
                     hasImage = imageUris.isNotEmpty(),
@@ -3917,6 +4010,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     websiteMcp = websiteMcpAgent,
                     colabMcp = colabMcpAgent,
                     browserTool = turnBrowserTool,
+                    connectorAvailability = availabilityProvider,
+                    connectorProviders = listOf(
+                        gitHubProvider,
+                        gmailProvider,
+                        docsProvider,
+                        sheetsProvider,
+                        mapsProvider,
+                        firebaseProvider,
+                        customConnectorProvider
+                    ),
                     history = historySnapshot,
                     onStreamDelta = { accumulated -> upsertLiveStreamText(accumulated) },
                     onBrowserStatus = { activity ->
@@ -4151,47 +4254,55 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     "Connection interrupted during generation. Partial output was kept — tap Retry to run again."
                 }
                 val preservedText = e.partialText + "\n\n> [!WARNING]\n> $note"
-                publishErrorAssistantMessage(
-                    assistantMsgId = assistantMsgId,
-                    insertedLiveBubble = insertedLiveBubble,
-                    isGhost = isGhost,
-                    targetSessionId = targetSessionId,
-                    isArabic = isAr,
-                    isVoiceTurn = isVoiceTurn,
-                    errorDetail = note,
-                    customBodyOverride = preservedText
-                )
-                if (isVoiceTurn) onVoiceTurnFailed?.invoke(note)
+                val isCurrentTurn = myGenerationId == activeReplyGenerationId
+                if (isCurrentTurn) {
+                    publishErrorAssistantMessage(
+                        assistantMsgId = assistantMsgId,
+                        insertedLiveBubble = insertedLiveBubble,
+                        isGhost = isGhost,
+                        targetSessionId = targetSessionId,
+                        isArabic = isAr,
+                        isVoiceTurn = isVoiceTurn,
+                        errorDetail = note,
+                        customBodyOverride = preservedText
+                    )
+                    if (isVoiceTurn) onVoiceTurnFailed?.invoke(note)
+                }
             } catch (e: TimeoutCancellationException) {
                 AppLog.e("ChatViewModel", "Gemini generation timed out after fallback", e)
                 AppAnalytics.errorOccurred(AppError.TIMEOUT)
                 val isAr = containsArabic(text) || prefs.language == AppLanguage.ARABIC
                 val errText = GeminiAiErrorMapper.formatUserMessage(e, isAr)
-                publishErrorAssistantMessage(
-                    assistantMsgId = assistantMsgId,
-                    insertedLiveBubble = insertedLiveBubble,
-                    isGhost = isGhost,
-                    targetSessionId = targetSessionId,
-                    isArabic = isAr,
-                    isVoiceTurn = isVoiceTurn,
-                    errorDetail = errText
-                )
-                if (isVoiceTurn) onVoiceTurnFailed?.invoke(errText)
-            } catch (e: CancellationException) {
-                _uiState.update { state ->
-                    val clearLive: (ChatMessage) -> ChatMessage = { msg ->
-                        if (msg.liveEditingStep != null) msg.copy(liveEditingStep = null) else msg
-                    }
-                    state.copy(
-                        ghostMessages = state.ghostMessages.map(clearLive),
-                        sessions = state.sessions.map { s ->
-                            if (s.id == state.activeSessionId) s.copy(messages = s.messages.map(clearLive)) else s
-                        },
-                        isGenerating = false,
-                        streamingMessageId = null,
-                        browserActivity = null,
-                        liveProgress = null
+                if (myGenerationId == activeReplyGenerationId) {
+                    publishErrorAssistantMessage(
+                        assistantMsgId = assistantMsgId,
+                        insertedLiveBubble = insertedLiveBubble,
+                        isGhost = isGhost,
+                        targetSessionId = targetSessionId,
+                        isArabic = isAr,
+                        isVoiceTurn = isVoiceTurn,
+                        errorDetail = errText
                     )
+                    if (isVoiceTurn) onVoiceTurnFailed?.invoke(errText)
+                }
+            } catch (e: CancellationException) {
+                // Only clear shared generation flags if no newer turn has replaced this job.
+                if (myGenerationId == activeReplyGenerationId) {
+                    _uiState.update { state ->
+                        val clearLive: (ChatMessage) -> ChatMessage = { msg ->
+                            if (msg.liveEditingStep != null) msg.copy(liveEditingStep = null) else msg
+                        }
+                        state.copy(
+                            ghostMessages = state.ghostMessages.map(clearLive),
+                            sessions = state.sessions.map { s ->
+                                if (s.id == state.activeSessionId) s.copy(messages = s.messages.map(clearLive)) else s
+                            },
+                            isGenerating = false,
+                            streamingMessageId = null,
+                            browserActivity = null,
+                            liveProgress = null
+                        )
+                    }
                 }
                 throw e
             } catch (e: Exception) {
@@ -4202,18 +4313,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val isAr = containsArabic(text) || prefs.language == AppLanguage.ARABIC
                 val detail = GeminiAiErrorMapper.formatUserMessage(e, isAr)
-                publishErrorAssistantMessage(
-                    assistantMsgId = assistantMsgId,
-                    insertedLiveBubble = insertedLiveBubble,
-                    isGhost = isGhost,
-                    targetSessionId = targetSessionId,
-                    isArabic = isAr,
-                    isVoiceTurn = isVoiceTurn,
-                    errorDetail = detail
-                )
-                if (isVoiceTurn) onVoiceTurnFailed?.invoke(detail)
+                if (myGenerationId == activeReplyGenerationId) {
+                    publishErrorAssistantMessage(
+                        assistantMsgId = assistantMsgId,
+                        insertedLiveBubble = insertedLiveBubble,
+                        isGhost = isGhost,
+                        targetSessionId = targetSessionId,
+                        isArabic = isAr,
+                        isVoiceTurn = isVoiceTurn,
+                        errorDetail = detail
+                    )
+                    if (isVoiceTurn) onVoiceTurnFailed?.invoke(detail)
+                }
             } finally {
-                if (replyJob?.isActive != true) {
+                if (myGenerationId == activeReplyGenerationId && replyJob?.isActive != true) {
                     GenerationKeepAliveService.onStopRequested = null
                     GenerationKeepAliveService.stop(getApplication())
                 }
@@ -4607,10 +4720,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         pendingWorkspaceUnavailableAction = null
         pendingTaskWorkspaceAction = null
         pendingConsentScope = WorkspaceAuthScope.DRIVE_AND_COLAB
-        GoogleWorkspaceAuthManager.clearCachedToken()
+        connectorConfirmationGate.clearAll()
+        GoogleWorkspaceAuthManager.clearCachedToken(clearVault = true)
         WebsiteMcpTokenRegistry.clearAll()
         ExternalConnectorCredentials.clearAll()
         CustomConnectorTokenRegistry.clearAll()
+        ConnectorTokenVault.clearCurrentScope()
         viewModelScope.launch { colabMcpClient.resetSession() }
         _uiState.update {
             it.copy(
@@ -4628,9 +4743,91 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 isSyncingDriveMessageId = null,
                 isRunningColabMessageId = null,
                 pendingConsentId = null,
-                pendingConsentIntentSender = null
+                pendingConsentIntentSender = null,
+                pendingConnectorConfirmation = null,
+                pendingConnectOffer = null
             )
         }
+    }
+
+    fun approvePendingConnectorAction(actionId: String) {
+        viewModelScope.launch {
+            val outcome = connectorConfirmationGate.approve(actionId)
+            val msg = when (outcome) {
+                is ConnectorToolResult.Ok -> outcome.data.optString("summary").ifBlank { "Action completed." }
+                is ConnectorToolResult.Error -> outcome.message
+                is ConnectorToolResult.AuthRequired -> outcome.reason
+                is ConnectorToolResult.ConfirmationRequired -> outcome.summary
+            }
+            _uiState.update { it.copy(statusBannerMessage = msg) }
+        }
+    }
+
+    fun rejectPendingConnectorAction(actionId: String) {
+        connectorConfirmationGate.reject(actionId)
+        _uiState.update { it.copy(statusBannerMessage = "Action cancelled.") }
+    }
+
+    fun acceptConnectOffer() {
+        val offer = _uiState.value.pendingConnectOffer ?: return
+        _uiState.update { it.copy(pendingConnectOffer = null) }
+        val tab = offer.connector.hubTab
+        if (offer.connector == ConnectorId.WEBSITE_MCP) {
+            openAiTaskSheet()
+        } else {
+            openConnectorsHub(tab)
+        }
+    }
+
+    fun dismissConnectOffer() {
+        _uiState.update { it.copy(pendingConnectOffer = null) }
+    }
+
+    private fun buildConnectorStatuses(state: ChatUiState): Map<ConnectorId, ConnectorConnectionStatus> {
+        val driveStatus = when {
+            GoogleWorkspaceAuthManager.getValidCachedDriveToken() != null -> ConnectorConnectionStatus.CONNECTED
+            GoogleWorkspaceAuthManager.isScopeExpired(WorkspaceAuthScope.DRIVE_ONLY) -> ConnectorConnectionStatus.TOKEN_EXPIRED
+            else -> ConnectorConnectionStatus.NOT_CONNECTED
+        }
+        val colabStatus = when {
+            GoogleWorkspaceAuthManager.getValidCachedColabToken() != null -> ConnectorConnectionStatus.CONNECTED
+            GoogleWorkspaceAuthManager.isScopeExpired(WorkspaceAuthScope.COLAB_ONLY) -> ConnectorConnectionStatus.TOKEN_EXPIRED
+            else -> ConnectorConnectionStatus.NOT_CONNECTED
+        }
+        val tasksStatus = when {
+            GoogleWorkspaceAuthManager.getValidCachedTaskToken() != null -> ConnectorConnectionStatus.CONNECTED
+            GoogleWorkspaceAuthManager.isScopeExpired(WorkspaceAuthScope.TASKS) -> ConnectorConnectionStatus.TOKEN_EXPIRED
+            else -> ConnectorConnectionStatus.NOT_CONNECTED
+        }
+        return mapOf(
+            ConnectorId.GITHUB to when {
+                ExternalConnectorCredentials.gitHubToken != null -> ConnectorConnectionStatus.CONNECTED
+                ExternalConnectorCredentials.isGitHubExpired() -> ConnectorConnectionStatus.TOKEN_EXPIRED
+                else -> ConnectorConnectionStatus.NOT_CONNECTED
+            },
+            ConnectorId.FIREBASE to when {
+                ExternalConnectorCredentials.firebaseToken != null ||
+                    ExternalConnectorCredentials.firebaseApiKey != null -> ConnectorConnectionStatus.CONNECTED
+                ExternalConnectorCredentials.isFirebaseExpired() -> ConnectorConnectionStatus.TOKEN_EXPIRED
+                else -> ConnectorConnectionStatus.NOT_CONNECTED
+            },
+            ConnectorId.MAPS to ConnectorConnectionStatus.CONNECTED,
+            ConnectorId.GMAIL to tasksStatus,
+            ConnectorId.GOOGLE_DOCS to tasksStatus,
+            ConnectorId.GOOGLE_SHEETS to tasksStatus,
+            ConnectorId.GOOGLE_DRIVE to driveStatus,
+            ConnectorId.COLAB_MCP to colabStatus,
+            ConnectorId.WEBSITE_MCP to if (state.aiTaskState.connectedWebsites.any { it.tools.isNotEmpty() }) {
+                ConnectorConnectionStatus.CONNECTED
+            } else {
+                ConnectorConnectionStatus.NOT_CONNECTED
+            },
+            ConnectorId.CUSTOM_CONNECTORS to if (state.connectorsState.customConnectors.isNotEmpty()) {
+                ConnectorConnectionStatus.CONNECTED
+            } else {
+                ConnectorConnectionStatus.NOT_CONNECTED
+            }
+        )
     }
 
     fun completeAccountDeletionReset() {
@@ -4640,10 +4837,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         pendingWorkspaceUnavailableAction = null
         pendingTaskWorkspaceAction = null
         pendingConsentScope = WorkspaceAuthScope.DRIVE_AND_COLAB
-        GoogleWorkspaceAuthManager.clearCachedToken()
+        connectorConfirmationGate.clearAll()
+        GoogleWorkspaceAuthManager.clearCachedToken(clearVault = true)
         WebsiteMcpTokenRegistry.clearAll()
         ExternalConnectorCredentials.clearAll()
         CustomConnectorTokenRegistry.clearAll()
+        ConnectorTokenVault.clearAll()
         historyOwner.value?.let { uid ->
             viewModelScope.launch {
                 chatHistoryStore.clear(uid)

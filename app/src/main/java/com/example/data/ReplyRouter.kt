@@ -12,24 +12,30 @@ internal object ReplyRouter {
 
     /** Instant deterministic routing with zero extra network latency or rate-limit cost. */
     fun routeFast(userText: String): Pair<ReplyMode, Boolean> =
-        detectKeywordMode(userText) to TinyFishSearchService.isWebSearchQuery(userText)
+        detectKeywordMode(userText) to isExplicitWebCommand(userText)
+
+    private fun isExplicitWebCommand(raw: String): Boolean {
+        val lower = raw.trim().lowercase(Locale.ROOT)
+        return lower.startsWith("/web") || lower.startsWith("/search")
+    }
 
     /**
      * Picks the presentation for a free-form message. Explicit `/commands` and very short messages use the
-     * deterministic keyword rules; everything else is routed by [classify], which defaults to plain chat.
-     * If the router is unavailable the keyword rules are used so the user is never blocked.
+     * deterministic rules; everything else is routed by [classify], which defaults to plain chat.
+     * Web search itself is decided dynamically by the model via `BrowserTool` (`SearchCoordinator`),
+     * never by keyword heuristics.
      */
     suspend fun route(
         userText: String,
         classify: suspend (String) -> Pair<String, Boolean>?
     ): Pair<ReplyMode, Boolean> {
         val keywordMode = detectKeywordMode(userText)
-        val keywordWeb = TinyFishSearchService.isWebSearchQuery(userText)
+        val explicitWeb = isExplicitWebCommand(userText)
         val trimmed = userText.trim()
-        if (trimmed.startsWith("/") || trimmed.length < MIN_ROUTER_CHARS) return keywordMode to keywordWeb
-        val routed = classify(trimmed) ?: return keywordMode to keywordWeb
+        if (trimmed.startsWith("/") || trimmed.length < MIN_ROUTER_CHARS) return keywordMode to explicitWeb
+        val routed = classify(trimmed) ?: return keywordMode to explicitWeb
         val mode = runCatching { ReplyMode.valueOf(routed.first.trim().uppercase(Locale.ROOT)) }.getOrNull() ?: keywordMode
-        return mode to (routed.second || keywordWeb)
+        return mode to (routed.second || explicitWeb)
     }
 
     /** Parses the router's JSON answer (`{"mode": "...", "web": true}`); null when it has no usable mode. */
@@ -111,7 +117,12 @@ internal object ReplyRouter {
         )
         if (paperTriggers.any { lower.contains(it) }) return ReplyMode.PAPER
 
-        if (KnowledgeSearchService.isKnowledgeQuery(text)) return ReplyMode.KNOWLEDGE
+        if (lower.startsWith("/wiki") ||
+            lower.startsWith("/who") ||
+            lower.startsWith("/place") ||
+            lower.startsWith("/restaurant") ||
+            lower.startsWith("/hotel")
+        ) return ReplyMode.KNOWLEDGE
         return ReplyMode.CHAT
     }
 }

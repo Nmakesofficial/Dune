@@ -9,6 +9,7 @@ import android.media.AudioAttributes
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -58,18 +59,22 @@ class SpeechAssistant(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val geminiTtsPlayer = GeminiTtsPlayer(appContext)
     companion object {
-        private const val RECREATE_RELEASE_DELAY_MS = 150L
-        private const val READY_WATCHDOG_TIMEOUT_MS = 3_500L
-        private const val COMPLETE_SILENCE_MS = 1_100L
-        private const val POSSIBLY_COMPLETE_SILENCE_MS = 800L
+        private const val RECREATE_RELEASE_DELAY_MS = 280L
+        private const val POST_TTS_MIC_COOLDOWN_MS = 320L
+        private const val READY_WATCHDOG_TIMEOUT_MS = 5_000L
+        private const val COMPLETE_SILENCE_MS = 1_150L
+        private const val POSSIBLY_COMPLETE_SILENCE_MS = 850L
         private const val MIN_SPEECH_MS = 250L
     }
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
-    private var ttsReady = false
+    @Volatile private var ttsReady = false
+    @Volatile private var ttsInitFailed = false
     @Volatile private var isReleased = false
     @Volatile private var recognitionSessionId = 0L
+    @Volatile private var lastRecognizerDestroyedAtMs = 0L
+    @Volatile private var lastSpeechStoppedAtMs = 0L
     private var pendingSpeech: PendingSpeech? = null
     private data class PendingDeviceChunk(val text: String, val streamTag: String, val flush: Boolean)
     private val pendingDeviceStreamChunks = mutableListOf<PendingDeviceChunk>()
@@ -79,6 +84,7 @@ class SpeechAssistant(
     @Volatile private var activeStreamPreset: VoicePreset = VoicePreset.WARM
     @Volatile private var activeStreamPace: VoicePace = VoicePace.NORMAL
     @Volatile private var activeStreamUsingDeviceTts: Boolean = false
+    @Volatile private var activeStreamEnqueuedAny: Boolean = false
     @Volatile private var lastDeviceUtteranceId: String? = null
     @Volatile private var activeStreamFinalized: Boolean = false
     private var lastPartialText: String = ""
@@ -86,6 +92,20 @@ class SpeechAssistant(
     private var deliveredFinalForTurn: Boolean = false
     private var pendingStartRunnable: Runnable? = null
     private var readyWatchdogRunnable: Runnable? = null
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
+    private fun dispatchTtsFinished(tagId: String?) {
+        runOnMain {
+            if (!isReleased) runCatching { onTtsFinished(tagId) }
+        }
+    }
 
     private val fallbackFinalizeRunnable = Runnable {
         if (stopRequestedByUser && !deliveredFinalForTurn) {
@@ -184,6 +204,7 @@ class SpeechAssistant(
                         }
                     }
                 } else {
+                    ttsInitFailed = true
                     mainHandler.post {
                         val queued = pendingSpeech
                         pendingSpeech = null
@@ -201,6 +222,9 @@ class SpeechAssistant(
                 }
             }
         }.getOrNull()
+        if (textToSpeech == null) {
+            ttsInitFailed = true
+        }
     }
 
     private fun collectInstalledVoices(): List<SystemVoiceOption> {
@@ -243,14 +267,17 @@ class SpeechAssistant(
     }.getOrDefault(false)
 
     fun startListening(languageTag: String = "en-US") {
+        // Invalidate any previously queued callbacks immediately, before mainHandler.post runs.
+        val sessionId = synchronized(this) { ++recognitionSessionId }
+        lastPartialText = ""
+        stopRequestedByUser = false
+        deliveredFinalForTurn = false
+
         mainHandler.post {
-            if (isReleased) return@post
+            if (isReleased || sessionId != recognitionSessionId) return@post
             cancelPendingStart()
             cancelReadyWatchdog()
             mainHandler.removeCallbacks(fallbackFinalizeRunnable)
-            lastPartialText = ""
-            stopRequestedByUser = false
-            deliveredFinalForTurn = false
 
             if (!hasRecordAudioPermission()) {
                 runCatching { onError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) }
@@ -260,22 +287,33 @@ class SpeechAssistant(
                 runCatching { onError(SpeechRecognizer.ERROR_CLIENT) }
                 return@post
             }
+            val hadActiveAudio = activeStreamTagId != null || activeUtteranceId != null
             stopSpeaking(notifyListener = false)
 
-            val sessionId = ++recognitionSessionId
             // Always destroy any previous recognizer instead of calling cancel()+startListening()
             // synchronously, which collides on Android Speech Services and stalls Turn 2+.
             val hadPreviousRecognizer = speechRecognizer != null
             destroyRecognizer()
+
+            val now = SystemClock.elapsedRealtime()
+            val sinceDestroyMs = if (lastRecognizerDestroyedAtMs > 0L) (now - lastRecognizerDestroyedAtMs).coerceAtLeast(0L) else Long.MAX_VALUE
+            val sinceAudioStopMs = if (lastSpeechStoppedAtMs > 0L) (now - lastSpeechStoppedAtMs).coerceAtLeast(0L) else Long.MAX_VALUE
+            val neededForRecognizer = if (hadPreviousRecognizer || sinceDestroyMs < RECREATE_RELEASE_DELAY_MS) {
+                (RECREATE_RELEASE_DELAY_MS - if (hadPreviousRecognizer) 0L else sinceDestroyMs).coerceAtLeast(0L)
+            } else 0L
+            val neededForAudio = if (hadActiveAudio || sinceAudioStopMs < POST_TTS_MIC_COOLDOWN_MS) {
+                (POST_TTS_MIC_COOLDOWN_MS - if (hadActiveAudio) 0L else sinceAudioStopMs).coerceAtLeast(0L)
+            } else 0L
+            val launchDelayMs = maxOf(neededForRecognizer, neededForAudio)
 
             val launchFreshRecognizer = Runnable {
                 pendingStartRunnable = null
                 if (isReleased || sessionId != recognitionSessionId) return@Runnable
                 startFreshRecognizerSession(sessionId, languageTag)
             }
-            if (hadPreviousRecognizer) {
+            if (launchDelayMs > 0L) {
                 pendingStartRunnable = launchFreshRecognizer
-                mainHandler.postDelayed(launchFreshRecognizer, RECREATE_RELEASE_DELAY_MS)
+                mainHandler.postDelayed(launchFreshRecognizer, launchDelayMs)
             } else {
                 launchFreshRecognizer.run()
             }
@@ -455,14 +493,15 @@ class SpeechAssistant(
     }
 
     fun cancelListening() {
+        // Bump sessionId synchronously so already-queued onPartialResult/onFinalResult callbacks are ignored.
+        synchronized(this) { ++recognitionSessionId }
+        stopRequestedByUser = false
+        lastPartialText = ""
+        deliveredFinalForTurn = false
         mainHandler.post {
-            recognitionSessionId++
             cancelPendingStart()
             cancelReadyWatchdog()
             mainHandler.removeCallbacks(fallbackFinalizeRunnable)
-            stopRequestedByUser = false
-            lastPartialText = ""
-            deliveredFinalForTurn = false
             destroyRecognizer()
             if (!isReleased) {
                 runCatching { onAmplitudeChanged(0f) }
@@ -543,73 +582,98 @@ class SpeechAssistant(
         preset: VoicePreset = VoicePreset.WARM,
         pace: VoicePace = VoicePace.NORMAL
     ) {
-        stopSpeaking(notifyListener = false)
-        activeUtteranceId = tagId
-        activeStreamTagId = tagId
-        activeStreamLanguageTag = languageTag
-        activeStreamPreset = preset
-        activeStreamPace = pace
-        activeStreamUsingDeviceTts = false
-        activeStreamFinalized = false
-        lastDeviceUtteranceId = null
+        runOnMain {
+            if (isReleased) return@runOnMain
+            stopSpeaking(notifyListener = false)
+            activeUtteranceId = tagId
+            activeStreamTagId = tagId
+            activeStreamLanguageTag = languageTag
+            activeStreamPreset = preset
+            activeStreamPace = pace
+            activeStreamUsingDeviceTts = false
+            activeStreamEnqueuedAny = false
+            activeStreamFinalized = false
+            lastDeviceUtteranceId = null
 
-        geminiTtsPlayer.beginStreamSession(
-            languageTag = languageTag,
-            preset = preset,
-            pace = pace,
-            onComplete = {
-                if (activeStreamTagId == tagId && !activeStreamUsingDeviceTts) {
-                    activeStreamTagId = null
-                    activeUtteranceId = null
-                    onTtsFinished(tagId)
-                }
-            },
-            onFallbackToDeviceTts = { remainingText ->
-                if (activeStreamTagId == tagId) {
-                    activeStreamUsingDeviceTts = true
-                    if (remainingText.isNotBlank()) {
-                        enqueueDeviceTtsChunk(remainingText, tagId, flush = true)
-                    } else if (activeStreamFinalized) {
-                        activeStreamTagId = null
-                        activeUtteranceId = null
-                        onTtsFinished(tagId)
+            geminiTtsPlayer.beginStreamSession(
+                languageTag = languageTag,
+                preset = preset,
+                pace = pace,
+                onComplete = {
+                    runOnMain {
+                        if (activeStreamTagId == tagId && !activeStreamUsingDeviceTts) {
+                            activeStreamTagId = null
+                            activeUtteranceId = null
+                            activeStreamEnqueuedAny = false
+                            lastSpeechStoppedAtMs = SystemClock.elapsedRealtime()
+                            onTtsFinished(tagId)
+                        }
+                    }
+                },
+                onFallbackToDeviceTts = { remainingText ->
+                    runOnMain {
+                        if (activeStreamTagId == tagId) {
+                            activeStreamUsingDeviceTts = true
+                            if (remainingText.isNotBlank()) {
+                                enqueueDeviceTtsChunk(remainingText, tagId, flush = true)
+                            } else if (activeStreamFinalized) {
+                                activeStreamTagId = null
+                                activeUtteranceId = null
+                                activeStreamEnqueuedAny = false
+                                lastSpeechStoppedAtMs = SystemClock.elapsedRealtime()
+                                onTtsFinished(tagId)
+                            }
+                        }
                     }
                 }
-            }
-        )
+            )
+        }
     }
 
     fun enqueueStreamSentence(tagId: String, rawSentence: String) {
-        if (activeStreamTagId != tagId) return
         val clean = stripMarkdownForSpeech(rawSentence)
         if (clean.isEmpty()) return
-        if (activeStreamUsingDeviceTts) {
-            enqueueDeviceTtsChunk(clean, tagId, flush = false)
-        } else {
-            val accepted = geminiTtsPlayer.enqueueSegment(
-                text = clean,
-                languageTag = activeStreamLanguageTag,
-                preset = activeStreamPreset,
-                pace = activeStreamPace
-            )
-            if (!accepted) {
-                activeStreamUsingDeviceTts = true
+        runOnMain {
+            if (isReleased || activeStreamTagId != tagId) return@runOnMain
+            if (activeStreamUsingDeviceTts) {
+                activeStreamEnqueuedAny = true
                 enqueueDeviceTtsChunk(clean, tagId, flush = false)
+            } else {
+                val accepted = geminiTtsPlayer.enqueueSegment(
+                    text = clean,
+                    languageTag = activeStreamLanguageTag,
+                    preset = activeStreamPreset,
+                    pace = activeStreamPace
+                )
+                activeStreamEnqueuedAny = true
+                if (!accepted) {
+                    activeStreamUsingDeviceTts = true
+                    enqueueDeviceTtsChunk(clean, tagId, flush = false)
+                }
             }
         }
     }
 
     fun finalizeStreamSpeech(tagId: String) {
-        if (activeStreamTagId != tagId) return
-        activeStreamFinalized = true
-        if (activeStreamUsingDeviceTts) {
-            if (lastDeviceUtteranceId == null) {
+        runOnMain {
+            if (isReleased || activeStreamTagId != tagId) return@runOnMain
+            activeStreamFinalized = true
+            val nothingPendingDevice = activeStreamUsingDeviceTts &&
+                lastDeviceUtteranceId == null &&
+                pendingDeviceStreamChunks.none { it.streamTag == tagId }
+            val nothingEnqueuedAtAll = !activeStreamEnqueuedAny &&
+                lastDeviceUtteranceId == null &&
+                pendingDeviceStreamChunks.none { it.streamTag == tagId }
+            if (nothingPendingDevice || nothingEnqueuedAtAll) {
                 activeStreamTagId = null
                 activeUtteranceId = null
+                activeStreamEnqueuedAny = false
+                geminiTtsPlayer.stop()
+                lastSpeechStoppedAtMs = SystemClock.elapsedRealtime()
                 onTtsFinished(tagId)
+            } else if (!activeStreamUsingDeviceTts) {
+                geminiTtsPlayer.closeStreamSession()
             }
-        } else {
-            geminiTtsPlayer.closeStreamSession()
         }
     }
 
@@ -655,11 +719,13 @@ class SpeechAssistant(
 
     private fun enqueueDeviceTtsChunk(cleanText: String, streamTag: String, flush: Boolean) {
         val tts = textToSpeech
-        if (tts == null) {
+        if (tts == null || ttsInitFailed) {
             if (activeStreamFinalized) {
                 activeStreamTagId = null
                 activeUtteranceId = null
-                onTtsFinished(streamTag)
+                activeStreamEnqueuedAny = false
+                lastSpeechStoppedAtMs = SystemClock.elapsedRealtime()
+                dispatchTtsFinished(streamTag)
             }
             return
         }
@@ -703,6 +769,11 @@ class SpeechAssistant(
         pace: VoicePace,
         systemVoiceName: String
     ) {
+        if (ttsInitFailed) {
+            activeUtteranceId = null
+            dispatchTtsFinished(utteranceId)
+            return
+        }
         if (!ttsReady) {
             pendingSpeech = PendingSpeech(cleanText, utteranceId, languageTag, preset, pace, systemVoiceName)
             return
@@ -710,7 +781,7 @@ class SpeechAssistant(
         val tts = textToSpeech
         if (tts == null) {
             activeUtteranceId = null
-            onTtsFinished(utteranceId)
+            dispatchTtsFinished(utteranceId)
             return
         }
         activeUtteranceId = utteranceId
@@ -759,17 +830,20 @@ class SpeechAssistant(
         pendingSpeech = null
         pendingDeviceStreamChunks.clear()
         val current = activeStreamTagId ?: activeUtteranceId
+        val hadAudio = current != null
         activeUtteranceId = null
         activeStreamTagId = null
         activeStreamUsingDeviceTts = false
+        activeStreamEnqueuedAny = false
         activeStreamFinalized = false
         lastDeviceUtteranceId = null
         geminiTtsPlayer.stop()
         runCatching { textToSpeech?.stop() }
+        if (hadAudio) {
+            lastSpeechStoppedAtMs = SystemClock.elapsedRealtime()
+        }
         if (notifyListener && current != null && !isReleased) {
-            mainHandler.post {
-                if (!isReleased) runCatching { onTtsFinished(current) }
-            }
+            dispatchTtsFinished(current)
         }
     }
 
@@ -792,6 +866,7 @@ class SpeechAssistant(
         if (current != null) {
             runCatching { current.cancel() }
             runCatching { current.destroy() }
+            lastRecognizerDestroyedAtMs = SystemClock.elapsedRealtime()
         }
     }
 

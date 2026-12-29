@@ -28,54 +28,11 @@ object KnowledgeSearchService {
         val text = raw.trim()
         if (text.isEmpty()) return false
         val lower = text.lowercase(Locale.ROOT)
-
-        if (lower.startsWith("/wiki") ||
+        return lower.startsWith("/wiki") ||
             lower.startsWith("/who") ||
             lower.startsWith("/place") ||
             lower.startsWith("/restaurant") ||
             lower.startsWith("/hotel")
-        ) return true
-
-        val hotelTriggers = listOf(
-            "hotel", "resort", "burj al arab", "four seasons", "ritz", "marriott", "hilton",
-            "atlantis", "waldorf", "mandarin oriental", "fairmont",
-            "فندق", "هوتيل", "منتجع", "برج العرب", "فور سيزونز", "ريتز", "هيلتون", "ماريوت", "أتلانتس"
-        )
-        if (hotelTriggers.any { lower.contains(it) }) return true
-
-        val restaurantTriggers = listOf(
-            "restaurant", "cafe", "coffee shop", "steakhouse", "bistro", "pizzeria", "sushi",
-            "dining", "menu of", "bakery", "noma", "nobu", "al baik", "albaik",
-            "مطعم", "كافيه", "مقهى", "منيو", "البيك", "نوبو", "ستيك هاوس", "مطاعم"
-        )
-        if (restaurantTriggers.any { lower.contains(it) }) return true
-
-        val personTriggers = listOf(
-            "who is ", "who was ", "biography", "bio of", "how old is ", "age of ",
-            "movies of ", "films of ", "filmography", "actor ", "actress ", "singer ",
-            "director ", "footballer ", "scientist ", "author ", "tell me about ",
-            "cristiano ronaldo", "lionel messi", "leonardo dicaprio", "christopher nolan",
-            "tom cruise", "cillian murphy", "zendaya", "taylor swift", "albert einstein",
-            "nikola tesla", "elon musk", "mohamed salah", "amr diab", "fairuz", "umm kulthum",
-            "ahmed zaki", "adel imam", "marie curie", "keanu reeves", "robert downey",
-            "من هو", "من هي", "سيرة ", "السيرة الذاتية", "كم عمر ", "أفلام ", "افلام ",
-            "أعمال ", "اعمال ", "معلومات عن ", "كريستيانو", "ميسي", "محمد صلاح",
-            "عمرو دياب", "فيروز", "أم كلثوم", "ام كلثوم", "عادل إمام", "عادل امام",
-            "أينشتاين", "اينشتاين", "تيسلا", "إيلون ماسك", "نولان", "دي كابريو", "توم كروز"
-        )
-        if (personTriggers.any { lower.contains(it) }) return true
-
-        val placeTriggers = listOf(
-            "where is ", "visit ", "travel to ", "city of ", "landmark", "pyramids", "eiffel tower",
-            "colosseum", "taj mahal", "petra", "burj khalifa", "machu picchu", "louvre",
-            "paris", "tokyo", "kyoto", "dubai", "riyadh", "cairo", "london", "istanbul",
-            "rome", "new york", "mecca", "makkah", "medina", "alula", "doha", "marrakech",
-            "أين تقع", "اين تقع", "أين يقع", "اين يقع", "مدينة ", "برج خليفة", "الأهرامات",
-            "الاهرامات", "البتراء", "العلا", "باريس", "طوكيو", "دبي", "الرياض", "القاهرة",
-            "لندن", "اسطنبول", "إسطنبول", "روما", "مكة", "المدينة المنورة", "الدوحة", "مراكش",
-            "برج إيفل", "تاج محل"
-        )
-        return placeTriggers.any { lower.contains(it) }
     }
 
     suspend fun searchKnowledge(rawQuery: String, isArabic: Boolean): KnowledgePanelData =

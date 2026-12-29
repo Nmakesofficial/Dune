@@ -646,6 +646,8 @@ data class ChatUiState(
     val colabAccelerator: String = "CPU",
     val pendingConsentId: String? = null,
     val pendingConsentIntentSender: android.content.IntentSender? = null,
+    val pendingConnectorConfirmation: com.example.data.PendingConnectorConfirmationUi? = null,
+    val pendingConnectOffer: com.example.data.ConnectOffer? = null,
     val aiTaskState: AiTaskUiState = AiTaskUiState(),
     val connectorsState: ExternalConnectorsUiState = ExternalConnectorsUiState(),
     val browserActivity: com.example.browser.models.BrowserActivityState? = null,

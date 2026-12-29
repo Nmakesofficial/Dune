@@ -56,15 +56,21 @@ class ResearchAgent(
         val providerByUrl = mutableMapOf<String, String>()
 
         val completedWithinBudget = withTimeoutOrNull(depth.maxExecutionMillis) {
-            // Stage 1-3: Multi-provider search across planned queries
+            // Stage 1-3: Parallel multi-provider search across all planned queries
             onActivity?.invoke(BrowserActivityState(BrowserActivityStage.SEARCHING, plan.queries.firstOrNull().orEmpty().take(48)))
-            for (query in plan.queries) {
-                val resp = searchCoordinator.search(
-                    query = query,
-                    isArabic = resolvedLang == "ar",
-                    maxResults = depth.maxSearchResultsPerQuery,
-                    languageCode = resolvedLang
-                )
+            val searchResponses = coroutineScope {
+                plan.queries.map { query ->
+                    async {
+                        searchCoordinator.search(
+                            query = query,
+                            isArabic = resolvedLang == "ar",
+                            maxResults = depth.maxSearchResultsPerQuery,
+                            languageCode = resolvedLang
+                        )
+                    }
+                }.awaitAll()
+            }
+            for (resp in searchResponses) {
                 collectedHits.addAll(resp.results)
                 resp.results.forEach { providerByUrl.putIfAbsent(it.url, it.providerName) }
                 providerFailures.addAll(resp.failures)

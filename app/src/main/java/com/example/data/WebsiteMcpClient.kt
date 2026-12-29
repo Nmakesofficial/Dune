@@ -12,31 +12,30 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * In-memory registry for Website MCP Bearer tokens.
- * Tokens are scoped strictly to the current app process and cleared on sign-out or removal.
+ * Encrypted registry for Website MCP Bearer tokens backed by [ConnectorTokenVault].
+ * Scoped per account; cleared on disconnect, removal, sign-out, and account deletion.
  */
 object WebsiteMcpTokenRegistry {
-    private val tokens = ConcurrentHashMap<String, String>()
+    private const val PREFIX = "wmcp:"
 
-    fun putToken(siteId: String, token: String?) {
-        val clean = token?.trim().orEmpty()
-        if (clean.isEmpty()) {
-            tokens.remove(siteId)
-        } else {
-            tokens[siteId] = clean
-        }
+    fun putToken(siteId: String, token: String?, expiresAtMs: Long = 0L) {
+        ConnectorTokenVault.put("$PREFIX$siteId", token, expiresAtMs)
     }
 
-    fun getToken(siteId: String): String? = tokens[siteId]?.takeIf { it.isNotBlank() }
+    fun getToken(siteId: String): String? = ConnectorTokenVault.get("$PREFIX$siteId")
 
-    fun hasToken(siteId: String): Boolean = !getToken(siteId).isNullOrBlank()
+    fun hasToken(siteId: String): Boolean = ConnectorTokenVault.hasValid("$PREFIX$siteId")
+
+    fun isExpired(siteId: String): Boolean = ConnectorTokenVault.isExpired("$PREFIX$siteId")
+
+    fun markExpired(siteId: String) = ConnectorTokenVault.markExpired("$PREFIX$siteId")
 
     fun removeToken(siteId: String) {
-        tokens.remove(siteId)
+        ConnectorTokenVault.remove("$PREFIX$siteId")
     }
 
     fun clearAll() {
-        tokens.clear()
+        ConnectorTokenVault.removeByPrefix(PREFIX)
     }
 }
 

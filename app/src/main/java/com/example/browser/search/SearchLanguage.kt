@@ -96,4 +96,22 @@ object SearchLanguage {
         "pl" -> Triple("pl", "PL", "PL:pl")
         else -> Triple("en-US", "US", "US:en")
     }
+
+    fun bingMarket(langCode: String): String = when (normalizeCode(langCode)) {
+        "ar" -> "ar-XA"
+        "fr" -> "fr-FR"
+        "es" -> "es-ES"
+        "de" -> "de-DE"
+        "it" -> "it-IT"
+        "pt" -> "pt-BR"
+        "ja" -> "ja-JP"
+        "ko" -> "ko-KR"
+        "zh" -> "zh-CN"
+        "ru" -> "ru-RU"
+        "tr" -> "tr-TR"
+        "hi" -> "en-IN"
+        "nl" -> "nl-NL"
+        "pl" -> "pl-PL"
+        else -> "en-US"
+    }
 }

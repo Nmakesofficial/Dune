@@ -165,7 +165,10 @@ class Phase4ConnectorsTest {
                 sheetWriteHits.incrementAndGet()
                 sendJson(ex, 200, JSONObject().toString())
             }
-            // Maps Nominatim & OSRM
+            // Maps Overpass, Nominatim & OSRM
+            method == "GET" && path == "/overpass/api/interpreter" -> {
+                sendJson(ex, 200, JSONObject().put("elements", JSONArray()).toString())
+            }
             method == "GET" && path == "/nominatim/search" -> {
                 val arr = JSONArray().put(
                     JSONObject()
@@ -326,6 +329,7 @@ class Phase4ConnectorsTest {
         val geo = MapsGeoClient(
             nominatimBaseUrl = "$baseUrl/nominatim",
             osrmBaseUrl = "$baseUrl/osrm",
+            overpassBaseUrl = "$baseUrl/overpass",
             allowLocalHttpForTesting = true
         )
         val deniedProvider = MapsConnectorTools.createProvider(

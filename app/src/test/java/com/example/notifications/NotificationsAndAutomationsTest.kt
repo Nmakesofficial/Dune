@@ -13,8 +13,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import java.time.ZoneId
-import java.time.ZonedDateTime
+import java.util.Calendar
+import java.util.TimeZone
 
 @RunWith(RobolectricTestRunner::class)
 class NotificationsAndAutomationsTest {
@@ -165,8 +165,11 @@ class NotificationsAndAutomationsTest {
 
     @Test
     fun scheduler_computeInitialDelayMillis_handlesFutureAndPassedTimes() {
-        val zone = ZoneId.of("UTC")
-        val now = ZonedDateTime.of(2026, 6, 15, 10, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val zone = TimeZone.getTimeZone("UTC")
+        val now = Calendar.getInstance(zone).apply {
+            set(2026, Calendar.JUNE, 15, 10, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
 
         val futureDelay = NotificationAutomationScheduler.computeInitialDelayMillis(12, 30, now, zone)
         assertEquals(150L * 60_000L, futureDelay)

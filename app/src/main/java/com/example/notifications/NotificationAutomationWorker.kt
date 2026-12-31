@@ -31,9 +31,8 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URI
-import java.time.Instant
-import java.time.ZoneId
-import java.time.ZonedDateTime
+import java.util.Calendar
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 object NotificationAutomationScheduler {
@@ -56,18 +55,19 @@ object NotificationAutomationScheduler {
         hourOfDay: Int,
         minute: Int,
         nowMillis: Long = System.currentTimeMillis(),
-        zoneId: ZoneId = ZoneId.systemDefault()
+        timeZone: TimeZone = TimeZone.getDefault()
     ): Long {
-        val now = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), zoneId)
-        var target = now
-            .withHour(hourOfDay.coerceIn(0, 23))
-            .withMinute(minute.coerceIn(0, 59))
-            .withSecond(0)
-            .withNano(0)
-        if (!target.isAfter(now.plusSeconds(60))) {
-            target = target.plusDays(1)
+        val target = Calendar.getInstance(timeZone).apply {
+            timeInMillis = nowMillis
+            set(Calendar.HOUR_OF_DAY, hourOfDay.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
         }
-        return (target.toInstant().toEpochMilli() - nowMillis).coerceAtLeast(60_000L)
+        if (target.timeInMillis <= nowMillis + 60_000L) {
+            target.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return (target.timeInMillis - nowMillis).coerceAtLeast(60_000L)
     }
 
     fun schedule(context: Context, automation: NotificationAutomation) {

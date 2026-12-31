@@ -59,6 +59,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.education.EduFormulaCard
+import com.example.education.EduRichFormatter
+import com.example.education.InlinePronunciationControl
+import com.example.education.PronunciationPromptDetector
 import com.example.ui.theme.DuneTheme
 import com.example.ui.theme.isDominantlyArabic
 import kotlinx.coroutines.delay
@@ -67,6 +71,7 @@ private sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
     data class Paragraph(val text: String) : MdBlock
     data class CodeBlock(val language: String, val code: String) : MdBlock
+    data class FormulaBlock(val rawFormula: String) : MdBlock
     data class BlockQuote(val tag: String?, val text: String) : MdBlock
     data class BulletItem(val text: String, val checked: Boolean? = null) : MdBlock
     data class OrderedItem(val number: String, val text: String) : MdBlock
@@ -88,6 +93,26 @@ fun RichMarkdownText(
     isStreaming: Boolean = false
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val messageIsArabic = remember(markdown) { isDominantlyArabic(markdown) }
+    // Map the last matching block index for each unique target phrase so we show one clean mic icon per exercise.
+    val pronunciationTargetsByIndex = remember(blocks, markdown, isStreaming) {
+        if (isStreaming) emptyMap()
+        else {
+            val lastIndexByTarget = mutableMapOf<String, Int>()
+            blocks.forEachIndexed { idx, block ->
+                val text = when (block) {
+                    is MdBlock.Paragraph -> block.text
+                    is MdBlock.BulletItem -> block.text
+                    else -> null
+                }
+                if (text != null && PronunciationPromptDetector.isPronunciationLine(text)) {
+                    val target = PronunciationPromptDetector.extractTargetPhrase(text, markdown)
+                    lastIndexByTarget[target] = idx
+                }
+            }
+            lastIndexByTarget.entries.associate { (target, idx) -> idx to target }
+        }
+    }
     val soft = rememberSoftPremiumTokens()
     val colors = DuneTheme.colors
     val fonts = DuneTheme.fonts
@@ -191,29 +216,51 @@ fun RichMarkdownText(
                     val isAr = isDominantlyArabic(block.text)
                     val dir = if (isAr) LayoutDirection.Rtl else LayoutDirection.Ltr
                     val textDir = if (isAr) TextDirection.Rtl else TextDirection.Ltr
+                    val pronTarget = pronunciationTargetsByIndex[index]
                     CompositionLocalProvider(LocalLayoutDirection provides dir) {
-                        Text(
-                            text = buildInlineMarkdown(
-                                raw = block.text,
-                                baseColor = colors.bodyInk.copy(alpha = 0.93f),
-                                codeBg = codeBg,
-                                codeColor = codeFg,
-                                linkColor = colors.accentSand,
-                                monoFont = fonts.mono
-                            ).withStreamingCursor(showCursorHere),
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontFamily = if (isAr) fonts.arabic else fonts.latin,
-                                fontSize = if (isAr) 14.6.sp else 15.sp,
-                                lineHeight = 23.5.sp,
-                                letterSpacing = if (isAr) 0.sp else (-0.04).sp,
-                                textAlign = TextAlign.Start,
-                                textDirection = textDir,
-                                platformStyle = noFontPad,
-                                lineHeightStyle = balancedLineHeight
-                            ),
-                            color = colors.bodyInk.copy(alpha = 0.93f),
-                            modifier = Modifier.fillMaxWidth()
+                        val paragraphText = buildInlineMarkdown(
+                            raw = block.text,
+                            baseColor = colors.bodyInk.copy(alpha = 0.93f),
+                            codeBg = codeBg,
+                            codeColor = codeFg,
+                            linkColor = colors.accentSand,
+                            monoFont = fonts.mono
+                        ).withStreamingCursor(showCursorHere)
+                        val paragraphStyle = MaterialTheme.typography.bodyLarge.copy(
+                            fontFamily = if (isAr) fonts.arabic else fonts.latin,
+                            fontSize = if (isAr) 14.6.sp else 15.sp,
+                            lineHeight = 23.5.sp,
+                            letterSpacing = if (isAr) 0.sp else (-0.04).sp,
+                            textAlign = TextAlign.Start,
+                            textDirection = textDir,
+                            platformStyle = noFontPad,
+                            lineHeightStyle = balancedLineHeight
                         )
+                        if (pronTarget != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = paragraphText,
+                                    style = paragraphStyle,
+                                    color = colors.bodyInk.copy(alpha = 0.93f),
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                InlinePronunciationControl(
+                                    targetPhrase = pronTarget,
+                                    isArabic = isAr
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = paragraphText,
+                                style = paragraphStyle,
+                                color = colors.bodyInk.copy(alpha = 0.93f),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
 
@@ -222,6 +269,14 @@ fun RichMarkdownText(
                         language = block.language,
                         code = block.code,
                         onCopy = onCopyCode
+                    )
+                }
+
+                is MdBlock.FormulaBlock -> {
+                    EduFormulaCard(
+                        rawFormula = block.rawFormula,
+                        onCopy = onCopyCode,
+                        isArabicContext = messageIsArabic
                     )
                 }
 
@@ -284,28 +339,64 @@ fun RichMarkdownText(
                                     )
                                 }
                             }
-                            Text(
-                                text = buildInlineMarkdown(
-                                    raw = block.text,
-                                    baseColor = colors.bodyInk.copy(alpha = 0.92f),
-                                    codeBg = codeBg,
-                                    codeColor = codeFg,
-                                    linkColor = colors.accentSand,
-                                    monoFont = fonts.mono
-                                ).withStreamingCursor(showCursorHere),
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontFamily = if (isAr) fonts.arabic else fonts.latin,
-                                    fontSize = if (isAr) 14.4.sp else 14.8.sp,
-                                    lineHeight = 23.5.sp,
-                                    letterSpacing = 0.sp,
-                                    textAlign = TextAlign.Start,
-                                    textDirection = textDir,
-                                    platformStyle = noFontPad,
-                                    lineHeightStyle = balancedLineHeight
-                                ),
-                                color = colors.bodyInk.copy(alpha = if (block.checked == true) 0.72f else 0.92f),
-                                modifier = Modifier.weight(1f)
-                            )
+                            val pronTarget = pronunciationTargetsByIndex[index]
+                            if (pronTarget != null) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = buildInlineMarkdown(
+                                            raw = block.text,
+                                            baseColor = colors.bodyInk.copy(alpha = 0.92f),
+                                            codeBg = codeBg,
+                                            codeColor = codeFg,
+                                            linkColor = colors.accentSand,
+                                            monoFont = fonts.mono
+                                        ).withStreamingCursor(showCursorHere),
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            fontFamily = if (isAr) fonts.arabic else fonts.latin,
+                                            fontSize = if (isAr) 14.4.sp else 14.8.sp,
+                                            lineHeight = 23.5.sp,
+                                            letterSpacing = 0.sp,
+                                            textAlign = TextAlign.Start,
+                                            textDirection = textDir,
+                                            platformStyle = noFontPad,
+                                            lineHeightStyle = balancedLineHeight
+                                        ),
+                                        color = colors.bodyInk.copy(alpha = if (block.checked == true) 0.72f else 0.92f),
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    InlinePronunciationControl(
+                                        targetPhrase = pronTarget,
+                                        isArabic = isAr
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = buildInlineMarkdown(
+                                        raw = block.text,
+                                        baseColor = colors.bodyInk.copy(alpha = 0.92f),
+                                        codeBg = codeBg,
+                                        codeColor = codeFg,
+                                        linkColor = colors.accentSand,
+                                        monoFont = fonts.mono
+                                    ).withStreamingCursor(showCursorHere),
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontFamily = if (isAr) fonts.arabic else fonts.latin,
+                                        fontSize = if (isAr) 14.4.sp else 14.8.sp,
+                                        lineHeight = 23.5.sp,
+                                        letterSpacing = 0.sp,
+                                        textAlign = TextAlign.Start,
+                                        textDirection = textDir,
+                                        platformStyle = noFontPad,
+                                        lineHeightStyle = balancedLineHeight
+                                    ),
+                                    color = colors.bodyInk.copy(alpha = if (block.checked == true) 0.72f else 0.92f),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
                 }
@@ -382,7 +473,7 @@ fun RichMarkdownText(
             }
         }
         val last = blocks.lastOrNull()
-        if (isStreaming && (last is MdBlock.CodeBlock || last is MdBlock.Table || last is MdBlock.Divider)) {
+        if (isStreaming && (last is MdBlock.CodeBlock || last is MdBlock.FormulaBlock || last is MdBlock.Table || last is MdBlock.Divider)) {
             Text(
                 text = "▍",
                 color = colors.accentSand.copy(alpha = cursorAlpha),
@@ -738,7 +829,7 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             continue
         }
 
-        // Fenced code block ```lang
+        // Fenced code or formula block ```lang
         if (trimmed.startsWith("```")) {
             flushParagraph()
             val lang = trimmed.removePrefix("```").trim()
@@ -749,7 +840,70 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
                 i++
             }
             if (i < lines.size) i++
-            blocks += MdBlock.CodeBlock(lang, codeLines.joinToString("\n").trimEnd())
+            val body = codeLines.joinToString("\n").trimEnd()
+            if (lang.lowercase() in FORMULA_FENCE_LANGS && body.isNotBlank()) {
+                blocks += MdBlock.FormulaBlock(body)
+            } else {
+                blocks += MdBlock.CodeBlock(lang, body)
+            }
+            continue
+        }
+
+        // Display math block $$...$$ (single-line or multi-line)
+        if (trimmed.startsWith("$$")) {
+            flushParagraph()
+            val afterOpen = trimmed.removePrefix("$$").trim()
+            if (afterOpen.endsWith("$$") && afterOpen.length >= 2) {
+                val formula = afterOpen.removeSuffix("$$").trim()
+                if (formula.isNotEmpty()) blocks += MdBlock.FormulaBlock(formula)
+                i++
+            } else {
+                val mathLines = mutableListOf<String>()
+                if (afterOpen.isNotEmpty()) mathLines += afterOpen
+                i++
+                while (i < lines.size) {
+                    val cur = lines[i].trim()
+                    if (cur.endsWith("$$")) {
+                        val beforeClose = cur.removeSuffix("$$").trim()
+                        if (beforeClose.isNotEmpty()) mathLines += beforeClose
+                        i++
+                        break
+                    }
+                    mathLines += cur
+                    i++
+                }
+                val formula = mathLines.joinToString(" ").trim()
+                if (formula.isNotEmpty()) blocks += MdBlock.FormulaBlock(formula)
+            }
+            continue
+        }
+
+        // Display math block \[...\] (single-line or multi-line)
+        if (trimmed.startsWith("\\[")) {
+            flushParagraph()
+            val afterOpen = trimmed.removePrefix("\\[").trim()
+            if (afterOpen.endsWith("\\]") && afterOpen.length >= 2) {
+                val formula = afterOpen.removeSuffix("\\]").trim()
+                if (formula.isNotEmpty()) blocks += MdBlock.FormulaBlock(formula)
+                i++
+            } else {
+                val mathLines = mutableListOf<String>()
+                if (afterOpen.isNotEmpty()) mathLines += afterOpen
+                i++
+                while (i < lines.size) {
+                    val cur = lines[i].trim()
+                    if (cur.endsWith("\\]")) {
+                        val beforeClose = cur.removeSuffix("\\]").trim()
+                        if (beforeClose.isNotEmpty()) mathLines += beforeClose
+                        i++
+                        break
+                    }
+                    mathLines += cur
+                    i++
+                }
+                val formula = mathLines.joinToString(" ").trim()
+                if (formula.isNotEmpty()) blocks += MdBlock.FormulaBlock(formula)
+            }
             continue
         }
 
@@ -841,12 +995,21 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             continue
         }
 
+        // Standalone chemical reaction equation line (e.g. 2H2 + O2 -> 2H2O)
+        if (paragraphBuffer.isEmpty() && EduRichFormatter.isStandaloneReactionLine(trimmed)) {
+            blocks += MdBlock.FormulaBlock(trimmed)
+            i++
+            continue
+        }
+
         paragraphBuffer += trimmed
         i++
     }
     flushParagraph()
     return blocks
 }
+
+private val FORMULA_FENCE_LANGS = setOf("math", "latex", "tex", "chem", "chemistry", "mhchem")
 
 private fun isTableSeparator(line: String): Boolean {
     val t = line.trim()
@@ -871,28 +1034,28 @@ private fun buildInlineMarkdown(
     var cursor = 0
     for (match in InlineTokenRegex.findAll(raw)) {
         if (match.range.first > cursor) {
-            append(raw.substring(cursor, match.range.first))
+            append(EduRichFormatter.beautifyInlineProse(raw.substring(cursor, match.range.first)))
         }
         val token = match.value
         when {
             token.startsWith("***") && token.endsWith("***") -> {
                 pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic, color = baseColor))
-                append(token.substring(3, token.length - 3))
+                append(EduRichFormatter.beautifyInlineProse(token.substring(3, token.length - 3)))
                 pop()
             }
             token.startsWith("**") && token.endsWith("**") -> {
                 pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = baseColor))
-                append(token.substring(2, token.length - 2))
+                append(EduRichFormatter.beautifyInlineProse(token.substring(2, token.length - 2)))
                 pop()
             }
             token.startsWith("*") && token.endsWith("*") -> {
                 pushStyle(SpanStyle(fontStyle = FontStyle.Italic, color = baseColor))
-                append(token.substring(1, token.length - 1))
+                append(EduRichFormatter.beautifyInlineProse(token.substring(1, token.length - 1)))
                 pop()
             }
             token.startsWith("~~") && token.endsWith("~~") -> {
                 pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = baseColor.copy(alpha = 0.6f)))
-                append(token.substring(2, token.length - 2))
+                append(EduRichFormatter.beautifyInlineProse(token.substring(2, token.length - 2)))
                 pop()
             }
             token.startsWith("`") && token.endsWith("`") -> {
@@ -925,7 +1088,7 @@ private fun buildInlineMarkdown(
                             )
                         )
                     )
-                    append(label)
+                    append(EduRichFormatter.beautifyInlineProse(label))
                     pop()
                 } else {
                     append(token)
@@ -936,7 +1099,7 @@ private fun buildInlineMarkdown(
         cursor = match.range.last + 1
     }
     if (cursor < raw.length) {
-        append(raw.substring(cursor))
+        append(EduRichFormatter.beautifyInlineProse(raw.substring(cursor)))
     }
 }
 

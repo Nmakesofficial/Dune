@@ -44,12 +44,19 @@ class FirebaseParentAuthProvider : ParentAuthProvider {
     override fun currentUser(): AuthenticatedUserInfo? {
         val u = authOrNull()?.let { runCatching { it.currentUser }.getOrNull() } ?: return null
         val email = u.email?.trim().orEmpty()
+        val rawPhoto = u.photoUrl?.toString()
+            ?: u.providerData.firstOrNull {
+                it.providerId == GoogleAuthProvider.PROVIDER_ID && it.photoUrl != null
+            }?.photoUrl?.toString()
+            ?: u.providerData.firstOrNull { it.photoUrl != null }?.photoUrl?.toString()
+        val photoUrl = com.example.model.AccountProfile.normalizePhotoUrl(rawPhoto).ifBlank { null }
         return AuthenticatedUserInfo(
             uid = u.uid,
             email = email,
             emailVerified = u.isEmailVerified,
             displayName = u.displayName?.takeIf { it.isNotBlank() }
-                ?: email.substringBefore('@').ifBlank { "Parent" }
+                ?: email.substringBefore('@').ifBlank { "Parent" },
+            photoUrl = photoUrl
         )
     }
 
@@ -108,11 +115,17 @@ object GoogleSignInController {
                 val result = credentialManager.getCredential(context, request)
                 val cred = result.credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                    val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                    val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                    val token = googleCred.idToken
+                    val credPhoto = com.example.model.AccountProfile
+                        .normalizePhotoUrl(googleCred.profilePictureUri?.toString())
+                        .ifBlank { null }
                     Firebase.auth.signInWithCredential(
                         GoogleAuthProvider.getCredential(token, null)
                     ).await()
-                    val user = FirebaseParentAuthProvider().currentUser()
+                    val user = FirebaseParentAuthProvider().currentUser()?.let { info ->
+                        if (info.photoUrl.isNullOrBlank() && credPhoto != null) info.copy(photoUrl = credPhoto) else info
+                    }
                     if (user != null) onAuthSuccess(user) else onUnauthenticated()
                 } else {
                     onUnauthenticated()
@@ -151,11 +164,17 @@ object GoogleSignInController {
                 val result = credentialManager.getCredential(activity, request)
                 val cred = result.credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                    val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                    val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                    val token = googleCred.idToken
+                    val credPhoto = com.example.model.AccountProfile
+                        .normalizePhotoUrl(googleCred.profilePictureUri?.toString())
+                        .ifBlank { null }
                     Firebase.auth.signInWithCredential(
                         GoogleAuthProvider.getCredential(token, null)
                     ).await()
-                    val user = FirebaseParentAuthProvider().currentUser()
+                    val user = FirebaseParentAuthProvider().currentUser()?.let { info ->
+                        if (info.photoUrl.isNullOrBlank() && credPhoto != null) info.copy(photoUrl = credPhoto) else info
+                    }
                     if (user != null) {
                         onAuthSuccess(user)
                     } else {

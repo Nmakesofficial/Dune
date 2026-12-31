@@ -258,6 +258,115 @@ class GoogleDriveWorkspaceService(
         )
     }
 
+    suspend fun searchFiles(
+        accessToken: String,
+        query: String = "",
+        mimeTypeFilter: String? = null,
+        pageSize: Int = 20
+    ): List<DriveFileEntry> = withContext(Dispatchers.IO) {
+        val cleanQuery = escapeDriveQueryLiteral(query.trim())
+        val filter = buildString {
+            append("trashed = false")
+            if (cleanQuery.isNotEmpty()) append(" and name contains '$cleanQuery'")
+            if (!mimeTypeFilter.isNullOrBlank()) {
+                append(" and mimeType = '${escapeDriveQueryLiteral(mimeTypeFilter.trim())}'")
+            }
+        }
+        val encodedQ = URLEncoder.encode(filter, Charsets.UTF_8.name())
+        val cappedPage = pageSize.coerceIn(1, 50)
+        val json = executeJsonRequest(
+            method = "GET",
+            urlString = "$apiBaseUrl/files?q=$encodedQ&orderBy=modifiedTime%20desc&pageSize=$cappedPage&fields=files(id,name,mimeType,webViewLink,modifiedTime,size)",
+            accessToken = accessToken,
+            bodyBytes = null,
+            contentType = null
+        )
+        val arr = JSONObject(json).optJSONArray("files") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                add(parseDriveFileEntry(obj))
+            }
+        }
+    }
+
+    suspend fun exportWorkspaceFileText(
+        accessToken: String,
+        fileId: String,
+        exportMimeType: String = "text/plain"
+    ): String = withContext(Dispatchers.IO) {
+        val cleanId = fileId.trim()
+        require(cleanId.isNotEmpty()) { "Drive file ID is blank." }
+        val encodedMime = URLEncoder.encode(exportMimeType, Charsets.UTF_8.name())
+        executeJsonRequest(
+            method = "GET",
+            urlString = "$apiBaseUrl/files/${URLEncoder.encode(cleanId, Charsets.UTF_8.name())}/export?mimeType=$encodedMime",
+            accessToken = accessToken,
+            bodyBytes = null,
+            contentType = null
+        )
+    }
+
+    suspend fun renameFile(
+        accessToken: String,
+        fileId: String,
+        newName: String
+    ): DriveFileEntry = withContext(Dispatchers.IO) {
+        val cleanId = fileId.trim()
+        val cleanName = newName.trim()
+        require(cleanId.isNotEmpty() && cleanName.isNotEmpty()) { "File ID and new name are required." }
+        val body = JSONObject().put("name", cleanName).toString().toByteArray(Charsets.UTF_8)
+        val resp = executeJsonRequest(
+            method = "PATCH",
+            urlString = "$apiBaseUrl/files/${URLEncoder.encode(cleanId, Charsets.UTF_8.name())}?fields=id,name,mimeType,webViewLink,modifiedTime,size",
+            accessToken = accessToken,
+            bodyBytes = body,
+            contentType = "application/json; charset=UTF-8"
+        )
+        parseDriveFileEntry(JSONObject(resp))
+    }
+
+    suspend fun moveFile(
+        accessToken: String,
+        fileId: String,
+        targetFolderId: String,
+        removeParentId: String? = null
+    ): DriveFileEntry = withContext(Dispatchers.IO) {
+        val cleanId = fileId.trim()
+        val cleanTarget = targetFolderId.trim()
+        require(cleanId.isNotEmpty() && cleanTarget.isNotEmpty()) { "File ID and target folder ID are required." }
+        val params = buildString {
+            append("addParents=").append(URLEncoder.encode(cleanTarget, Charsets.UTF_8.name()))
+            if (!removeParentId.isNullOrBlank()) {
+                append("&removeParents=").append(URLEncoder.encode(removeParentId.trim(), Charsets.UTF_8.name()))
+            }
+            append("&fields=id,name,mimeType,webViewLink,modifiedTime,size")
+        }
+        val resp = executeJsonRequest(
+            method = "PATCH",
+            urlString = "$apiBaseUrl/files/${URLEncoder.encode(cleanId, Charsets.UTF_8.name())}?$params",
+            accessToken = accessToken,
+            bodyBytes = "{}".toByteArray(Charsets.UTF_8),
+            contentType = "application/json; charset=UTF-8"
+        )
+        parseDriveFileEntry(JSONObject(resp))
+    }
+
+    suspend fun deleteFile(
+        accessToken: String,
+        fileId: String
+    ) = withContext(Dispatchers.IO) {
+        val cleanId = fileId.trim()
+        require(cleanId.isNotEmpty()) { "Drive file ID is blank." }
+        executeJsonRequest(
+            method = "DELETE",
+            urlString = "$apiBaseUrl/files/${URLEncoder.encode(cleanId, Charsets.UTF_8.name())}",
+            accessToken = accessToken,
+            bodyBytes = null,
+            contentType = null
+        )
+    }
+
     private fun findFileIdInFolder(
         accessToken: String,
         fileName: String,

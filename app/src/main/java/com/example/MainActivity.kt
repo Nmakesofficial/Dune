@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
@@ -26,6 +27,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.AppAnalytics
 import com.example.data.SymphonyPrompt
+import com.example.notifications.AppNotificationManager
+import com.example.notifications.NotificationDeepLink
 import com.example.security.AccountApprovalStatus
 import com.example.security.AccountDeletionOutcome
 import com.example.security.AdminViewModel
@@ -47,17 +50,28 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
+    private var pendingDeepLink by mutableStateOf<NotificationDeepLink?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashlyticsReporter.configure(this)
         AppAnalytics.init(this)
+        AppNotificationManager.init(this)
         SymphonyPrompt.initialize(this)
+        pendingDeepLink = AppNotificationManager.extractDeepLink(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
         setContent {
             val chatViewModel: ChatViewModel = viewModel()
+            val deepLinkToHandle = pendingDeepLink
+            LaunchedEffect(deepLinkToHandle) {
+                if (deepLinkToHandle != null) {
+                    chatViewModel.handleNotificationDeepLink(deepLinkToHandle)
+                    pendingDeepLink = null
+                }
+            }
             val uiState by chatViewModel.uiState.collectAsStateWithLifecycle()
             val isDark = resolveIsDarkTheme(uiState.preferences.themeMode)
 
@@ -100,10 +114,10 @@ class MainActivity : FragmentActivity() {
                     chatViewModel.onAuthUserChanged(firebaseUser?.uid)
                 }
 
-                // Mirror the real account into the local display profile whenever the user changes.
-                LaunchedEffect(firebaseUser?.uid) {
+                // Mirror the real account (including Google/Gmail photo) into the local display profile.
+                LaunchedEffect(firebaseUser?.uid, firebaseUser?.photoUrl) {
                     firebaseUser?.let { user ->
-                        chatViewModel.syncAccountFromAuth(user.email, user.displayName)
+                        chatViewModel.syncAccountFromAuth(user.email, user.displayName, user.photoUrl)
                     }
                 }
 
@@ -111,8 +125,9 @@ class MainActivity : FragmentActivity() {
                     GoogleSignInController.attemptSilentAutoSignIn(
                         context = this@MainActivity,
                         scope = appScope,
-                        // A restored Firebase session is picked up by the auth state listener above.
-                        onAuthSuccess = { _: AuthenticatedUserInfo -> },
+                        onAuthSuccess = { user: AuthenticatedUserInfo ->
+                            chatViewModel.syncAccountFromAuth(user.email, user.displayName, user.photoUrl)
+                        },
                         onUnauthenticated = { /* Stay on the login screen */ }
                     )
                 }
@@ -307,8 +322,9 @@ class MainActivity : FragmentActivity() {
                                 GoogleSignInController.launchInteractiveGoogleSignIn(
                                     context = this@MainActivity,
                                     scope = appScope,
-                                    // The auth state listener switches to the app once Firebase signs in.
-                                    onAuthSuccess = { _ -> },
+                                    onAuthSuccess = { user ->
+                                        chatViewModel.syncAccountFromAuth(user.email, user.displayName, user.photoUrl)
+                                    },
                                     onAuthCancelled = {
                                         /* Keep user safely on login screen; cancellation already logged in controller */
                                     },
@@ -336,5 +352,11 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingDeepLink = AppNotificationManager.extractDeepLink(intent)
     }
 }

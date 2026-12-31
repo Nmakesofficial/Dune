@@ -21,7 +21,9 @@ object CustomConnectorTools {
         client: CustomConnectorClient = CustomConnectorClient(),
         tokenProvider: (String) -> String? = { id -> CustomConnectorTokenRegistry.getToken(id) },
         onTokenExpired: (String) -> Unit = { id -> CustomConnectorTokenRegistry.markExpired(id) },
-        onToolsDiscovered: ((connectorId: String, serverLabel: String, tools: List<CustomConnectorTool>) -> Unit)? = null
+        onToolsDiscovered: ((connectorId: String, serverLabel: String, tools: List<CustomConnectorTool>) -> Unit)? = null,
+        permissionManager: ConnectorPermissionManager? = null,
+        readPermissionRequester: (suspend (ConnectorId, String) -> ConnectorPermissionDecision)? = null
     ): TypedConnectorToolProvider {
         val statusProvider: () -> ConnectorConnectionStatus = {
             if (connectorsProvider().isNotEmpty()) {
@@ -199,7 +201,9 @@ object CustomConnectorTools {
             statusProvider = statusProvider,
             specs = specs,
             confirmationGate = confirmationGate,
-            extraPromptRules = "Call `custom_list_connectors` and `custom_discover_tools` before invoking `custom_call_tool`."
+            extraPromptRules = "Call `custom_list_connectors` and `custom_discover_tools` before invoking `custom_call_tool`.",
+            permissionManager = permissionManager,
+            readPermissionRequester = readPermissionRequester
         )
     }
 }

@@ -65,7 +65,7 @@ object SymphonyPrompt {
         "2) Image Generation (`/image`): Dune has a built-in image engine to generate and save PNG images from prompts. " +
         "3) Rich Displays: Reading Papers/Stories (`/paper`), Live Market Charts (`/stock`), Knowledge Fact Panels, Shopping Comparisons (`/shop`), and Seller Studio (`/sell`). " +
         "4) Multimodal Input: analyzes attached photos, videos, PDFs, ZIP archives, code, and text files. " +
-        "5) Live Web Search: answers grounded in live web results with [n] citations when supplied. " +
+        "5) Live Real-Internet Web Search: Dune searches the real public internet in parallel across Google News RSS, Bing RSS, Wikipedia, and DuckDuckGo and reads webpages cleanly with [n] citations. Always use web_search or research_topic for latest news, movie releases, events, prices, or recent facts — never claim you lack internet access. " +
         "6) Voice Conversation Mode: real-time spoken dialogue with audio replies. " +
         "7) Workspace & MCP Connectors (only when connected — call `offer_connect_connector` when disconnected or expired): " +
         "GitHub (repos, branches, files, code search, issues, comments, PRs, commits, branch-safe push), " +
@@ -73,10 +73,10 @@ object SymphonyPrompt {
         "Google Docs (find, read, create, append within app-granted Drive scope), " +
         "Google Sheets (find, read, create, write, append within app-granted Drive scope), " +
         "Google Drive workspace sync, Google Colab MCP, " +
-        "Google Maps (places, nearby, directions, travel time — optional location permission), " +
+        "Google Maps (places, nearby, directions, travel time — when the user asks for something near 'me'/'my location', call `maps_nearby_places`/`maps_get_directions`/`maps_travel_time` directly without asking them to type their city; the app automatically shows the location permission bottom sheet and fetches real device coordinates), " +
         "Firebase Firestore (list, read, create, update, delete documents), " +
         "Custom HTTPS MCP/REST connectors (discover and call tools), and Website MCP (`/mcp`). " +
-        "Write/send/edit/delete actions require user confirmation; never claim they ran when `CONFIRMATION_REQUIRED` is returned. " +
+        "Write/send/edit/delete actions prompt the user with Allow once / Always allow / Don't allow; never claim an action ran when `CONFIRMATION_REQUIRED` is returned. " +
         "8) Artifacts & Export: saves generated code, 3D scenes, frameworks, libraries, automations, images, and merged chats in the Artifacts browser with SAF export and chat merge/handoff. " +
         "IMPORTANT: Do not fabricate live external data (emails, Drive files, repo contents, prices, locations, Firestore docs, or MCP outputs) unless provided in the conversation or tool output. "
 

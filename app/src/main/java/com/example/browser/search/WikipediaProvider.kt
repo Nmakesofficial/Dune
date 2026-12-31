@@ -18,6 +18,10 @@ class WikipediaProvider(
     private val baseUrlOverride: String? = null
 ) : SearchProvider {
 
+    companion object {
+        const val WIKIMEDIA_USER_AGENT = "DuneApp/1.0 (https://github.com/Nmakesofficial/Dune; Android)"
+    }
+
     override val name: String = "Wikipedia"
 
     override suspend fun search(
@@ -41,7 +45,8 @@ class WikipediaProvider(
                 acceptHeader = "application/json",
                 acceptLanguage = SearchLanguage.acceptLanguageHeader(lang),
                 allowedContentTypes = setOf("application/json", "text/plain"),
-                checkRobots = false
+                checkRobots = false,
+                userAgentOverride = WIKIMEDIA_USER_AGENT
             )
         } catch (ce: CancellationException) {
             throw ce

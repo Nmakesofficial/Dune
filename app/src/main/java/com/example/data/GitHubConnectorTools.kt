@@ -19,6 +19,11 @@ import java.net.URL
 import java.net.URLEncoder
 import java.net.UnknownHostException
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 data class GitHubContentEntry(
     val name: String,
@@ -108,6 +113,12 @@ data class GitHubCommitDetail(
     val files: List<GitHubCommitFile>
 )
 
+data class GitHubMergeResult(
+    val merged: Boolean,
+    val sha: String,
+    val message: String
+)
+
 /**
  * Extended REST client for GitHub API operations not already in [GitHubConnectorService]:
  * directory listing, file reading, code search, issues, pull requests, and commits.
@@ -117,6 +128,14 @@ class GitHubRestClient(
     private val allowLocalHttpForTesting: Boolean = false
 ) {
     private val cleanBase: String = apiBase.trimEnd('/')
+    private val writeClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
 
     suspend fun listDirectory(
         token: String,
@@ -516,6 +535,121 @@ class GitHubRestClient(
         ) { resp -> parsePullRequest(JSONObject(resp)) }
     }
 
+    suspend fun updateIssue(
+        token: String,
+        owner: String,
+        repo: String,
+        issueNumber: Int,
+        title: String? = null,
+        body: String? = null,
+        state: String? = null,
+        labels: List<String>? = null
+    ): ConnectorResult<GitHubIssueSummary> = withContext(Dispatchers.IO) {
+        val cleanToken = token.trim()
+        if (cleanToken.isBlank()) return@withContext ConnectorResult.Error("GitHub is not connected.", 401)
+        if (!isValidSegment(owner) || !isValidSegment(repo)) {
+            return@withContext ConnectorResult.Error("Invalid repository owner or name.", 400)
+        }
+        if (issueNumber <= 0) {
+            return@withContext ConnectorResult.Error("Issue number must be positive.", 400)
+        }
+        val payload = JSONObject()
+        title?.trim()?.takeIf { it.isNotBlank() }?.let { payload.put("title", it.take(200)) }
+        body?.let { payload.put("body", it.trim().take(8_000)) }
+        state?.trim()?.lowercase(Locale.ROOT)?.takeIf { it == "open" || it == "closed" }?.let {
+            payload.put("state", it)
+        }
+        if (labels != null) {
+            val labelArr = JSONArray()
+            labels.map { it.trim().take(50) }.filter { it.isNotBlank() }.take(10).forEach { labelArr.put(it) }
+            payload.put("labels", labelArr)
+        }
+        if (payload.length() == 0) {
+            return@withContext ConnectorResult.Error("Provide at least one field to update (title, body, state, or labels).", 400)
+        }
+        executeJsonMethod(
+            url = "$cleanBase/repos/$owner/$repo/issues/$issueNumber",
+            method = "PATCH",
+            token = cleanToken,
+            payload = payload,
+            context = "update issue"
+        ) { resp -> parseIssueSummary(JSONObject(resp)) }
+    }
+
+    suspend fun updatePullRequest(
+        token: String,
+        owner: String,
+        repo: String,
+        pullNumber: Int,
+        title: String? = null,
+        body: String? = null,
+        state: String? = null
+    ): ConnectorResult<GitHubPullRequestSummary> = withContext(Dispatchers.IO) {
+        val cleanToken = token.trim()
+        if (cleanToken.isBlank()) return@withContext ConnectorResult.Error("GitHub is not connected.", 401)
+        if (!isValidSegment(owner) || !isValidSegment(repo)) {
+            return@withContext ConnectorResult.Error("Invalid repository owner or name.", 400)
+        }
+        if (pullNumber <= 0) {
+            return@withContext ConnectorResult.Error("Pull request number must be positive.", 400)
+        }
+        val payload = JSONObject()
+        title?.trim()?.takeIf { it.isNotBlank() }?.let { payload.put("title", it.take(200)) }
+        body?.let { payload.put("body", it.trim().take(8_000)) }
+        state?.trim()?.lowercase(Locale.ROOT)?.takeIf { it == "open" || it == "closed" }?.let {
+            payload.put("state", it)
+        }
+        if (payload.length() == 0) {
+            return@withContext ConnectorResult.Error("Provide at least one field to update (title, body, or state).", 400)
+        }
+        executeJsonMethod(
+            url = "$cleanBase/repos/$owner/$repo/pulls/$pullNumber",
+            method = "PATCH",
+            token = cleanToken,
+            payload = payload,
+            context = "update pull request"
+        ) { resp -> parsePullRequest(JSONObject(resp)) }
+    }
+
+    suspend fun mergePullRequest(
+        token: String,
+        owner: String,
+        repo: String,
+        pullNumber: Int,
+        commitTitle: String? = null,
+        mergeMethod: String = "merge"
+    ): ConnectorResult<GitHubMergeResult> = withContext(Dispatchers.IO) {
+        val cleanToken = token.trim()
+        if (cleanToken.isBlank()) return@withContext ConnectorResult.Error("GitHub is not connected.", 401)
+        if (!isValidSegment(owner) || !isValidSegment(repo)) {
+            return@withContext ConnectorResult.Error("Invalid repository owner or name.", 400)
+        }
+        if (pullNumber <= 0) {
+            return@withContext ConnectorResult.Error("Pull request number must be positive.", 400)
+        }
+        val safeMethod = when (mergeMethod.trim().lowercase(Locale.ROOT)) {
+            "squash" -> "squash"
+            "rebase" -> "rebase"
+            else -> "merge"
+        }
+        val payload = JSONObject().put("merge_method", safeMethod)
+        commitTitle?.trim()?.takeIf { it.isNotBlank() }?.let { payload.put("commit_title", it.take(200)) }
+        executeJsonMethod(
+            url = "$cleanBase/repos/$owner/$repo/pulls/$pullNumber/merge",
+            method = "PUT",
+            token = cleanToken,
+            payload = payload,
+            context = "merge pull request"
+        ) { resp ->
+            val obj = JSONObject(resp)
+            GitHubMergeResult(
+                merged = obj.optBoolean("merged", false),
+                sha = obj.optString("sha"),
+                message = obj.optString("message").ifBlank { "Pull request #$pullNumber merged." }
+            )
+        }
+    }
+
     suspend fun listCommits(
         token: String,
         owner: String,
@@ -676,6 +810,59 @@ class GitHubRestClient(
         }
     }
 
+    private fun <T> executeJsonMethod(
+        url: String,
+        method: String,
+        token: String,
+        payload: JSONObject,
+        context: String,
+        parse: (String) -> T
+    ): ConnectorResult<T> {
+        val allowedLocal = allowLocalHttpForTesting &&
+            (url.startsWith("http://127.0.0.1:") || url.startsWith("http://localhost:"))
+        require(url.startsWith("https://") || allowedLocal) {
+            "Only HTTPS GitHub endpoints are permitted."
+        }
+        return try {
+            val bodyObj = payload.toString().toRequestBody("application/json; charset=UTF-8".toMediaType())
+            val req = Request.Builder()
+                .url(url)
+                .method(method, bodyObj)
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("User-Agent", "DuneAndroidApp/1.0")
+                .build()
+            writeClient.newCall(req).execute().use { resp ->
+                val code = resp.code
+                val respBody = resp.body?.string().orEmpty()
+                if (code !in 200..299) {
+                    return ConnectorResult.Error(
+                        GitHubBranchPolicy.friendlyGitHubError(
+                            code,
+                            extractErrorMessage(respBody, "GitHub request failed (HTTP $code)."),
+                            context
+                        ),
+                        code
+                    )
+                }
+                ConnectorResult.Success(parse(respBody))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: SocketTimeoutException) {
+            ConnectorResult.Error("Timed out reaching GitHub API. Check your connection.", 0)
+        } catch (e: UnknownHostException) {
+            ConnectorResult.Error("No internet connection or GitHub API is unreachable.", 0)
+        } catch (e: IOException) {
+            AppLog.w(TAG, "$context IO error: ${e.javaClass.simpleName}")
+            ConnectorResult.Error("Network error while contacting GitHub.", 0)
+        } catch (e: Exception) {
+            AppLog.w(TAG, "$context error: ${e.javaClass.simpleName}")
+            ConnectorResult.Error("Failed to $context on GitHub.", 0)
+        }
+    }
+
     private fun openConnection(urlStr: String, method: String, token: String, acceptHeader: String): HttpURLConnection {
         val allowedLocal = allowLocalHttpForTesting &&
             (urlStr.startsWith("http://127.0.0.1:") || urlStr.startsWith("http://localhost:"))
@@ -806,7 +993,9 @@ object GitHubConnectorTools {
         onTokenExpired: () -> Unit = { ExternalConnectorCredentials.markGitHubExpired() },
         gitHubService: GitHubConnectorService = GitHubConnectorService(),
         restClient: GitHubRestClient = GitHubRestClient(),
-        defaultRepoProvider: () -> GitHubRepoSummary? = { null }
+        defaultRepoProvider: () -> GitHubRepoSummary? = { null },
+        permissionManager: ConnectorPermissionManager? = null,
+        readPermissionRequester: (suspend (ConnectorId, String) -> ConnectorPermissionDecision)? = null
     ): TypedConnectorToolProvider {
         val statusProvider: () -> ConnectorConnectionStatus = {
             when {
@@ -1509,6 +1698,7 @@ object GitHubConnectorTools {
                 ),
                 optionalParameters = listOf("owner", "repo", "branch", "allow_main"),
                 riskLevel = ToolRiskLevel.WRITE_CONFIRM,
+                alwaysRequireConfirmation = true,
                 summarizeAction = { args ->
                     val pair = resolveRepo(args)
                     val repoLabel = pair?.let { "${it.first}/${it.second}" } ?: "selected repo"
@@ -1561,6 +1751,158 @@ object GitHubConnectorTools {
                         is ConnectorResult.Error -> mapError(res.code, res.message)
                     }
                 }
+            ),
+            ConnectorToolSpec(
+                name = "github_update_issue",
+                description = "Update an existing GitHub issue's title, body, state (open/closed), or labels (requires user confirmation).",
+                parameters = mapOf(
+                    "owner" to Schema.string("Repository owner."),
+                    "repo" to Schema.string("Repository name."),
+                    "issue_number" to Schema.integer("Issue number to update."),
+                    "title" to Schema.string("Optional new issue title."),
+                    "body" to Schema.string("Optional new issue body."),
+                    "state" to Schema.enumeration(listOf("open", "closed"), "Optional issue state."),
+                    "labels" to Schema.array(Schema.string("Label name."), "Optional replacement labels.")
+                ),
+                optionalParameters = listOf("owner", "repo", "title", "body", "state", "labels"),
+                riskLevel = ToolRiskLevel.WRITE_CONFIRM,
+                summarizeAction = { args ->
+                    val repo = resolveRepo(args)?.let { "${it.first}/${it.second}" } ?: "selected repo"
+                    val num = args.optInt("issue_number", 0)
+                    val stateNote = args.optString("state").takeIf { it.isNotBlank() }?.let { "State: $it\n" }.orEmpty()
+                    "Update issue #$num in $repo" to "${stateNote}${args.optString("title").take(140)}"
+                },
+                execute = { args ->
+                    val token = requireToken() ?: return@ConnectorToolSpec ConnectorToolResult.AuthRequired(
+                        ConnectorId.GITHUB, "GitHub is not connected."
+                    )
+                    val (owner, repo) = resolveRepo(args) ?: return@ConnectorToolSpec ConnectorToolResult.Error(
+                        ConnectorErrorCode.INVALID_PARAMS, "Provide valid owner and repo names."
+                    )
+                    val num = args.optInt("issue_number", 0)
+                    val labelsArg = if (args.has("labels") && !args.isNull("labels")) {
+                        val arr = args.optJSONArray("labels")
+                        buildList<String> {
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) add(arr.optString(i))
+                            }
+                        }
+                    } else null
+                    when (
+                        val res = restClient.updateIssue(
+                            token = token,
+                            owner = owner,
+                            repo = repo,
+                            issueNumber = num,
+                            title = if (args.has("title")) args.optString("title") else null,
+                            body = if (args.has("body")) args.optString("body") else null,
+                            state = if (args.has("state")) args.optString("state") else null,
+                            labels = labelsArg
+                        )
+                    ) {
+                        is ConnectorResult.Success -> ConnectorToolResult.Ok(
+                            JSONObject()
+                                .put("summary", "Updated issue #${res.data.number} in $owner/$repo")
+                                .put("issue", issueToJson(res.data))
+                        )
+                        is ConnectorResult.Error -> mapError(res.code, res.message)
+                    }
+                }
+            ),
+            ConnectorToolSpec(
+                name = "github_update_pr",
+                description = "Update an existing pull request's title, body, or state (open/closed) (requires user confirmation).",
+                parameters = mapOf(
+                    "owner" to Schema.string("Repository owner."),
+                    "repo" to Schema.string("Repository name."),
+                    "pull_number" to Schema.integer("Pull request number to update."),
+                    "title" to Schema.string("Optional new PR title."),
+                    "body" to Schema.string("Optional new PR body."),
+                    "state" to Schema.enumeration(listOf("open", "closed"), "Optional PR state.")
+                ),
+                optionalParameters = listOf("owner", "repo", "title", "body", "state"),
+                riskLevel = ToolRiskLevel.WRITE_CONFIRM,
+                summarizeAction = { args ->
+                    val repo = resolveRepo(args)?.let { "${it.first}/${it.second}" } ?: "selected repo"
+                    val num = args.optInt("pull_number", 0)
+                    val stateNote = args.optString("state").takeIf { it.isNotBlank() }?.let { "State: $it\n" }.orEmpty()
+                    "Update PR #$num in $repo" to "${stateNote}${args.optString("title").take(140)}"
+                },
+                execute = { args ->
+                    val token = requireToken() ?: return@ConnectorToolSpec ConnectorToolResult.AuthRequired(
+                        ConnectorId.GITHUB, "GitHub is not connected."
+                    )
+                    val (owner, repo) = resolveRepo(args) ?: return@ConnectorToolSpec ConnectorToolResult.Error(
+                        ConnectorErrorCode.INVALID_PARAMS, "Provide valid owner and repo names."
+                    )
+                    val num = args.optInt("pull_number", 0)
+                    when (
+                        val res = restClient.updatePullRequest(
+                            token = token,
+                            owner = owner,
+                            repo = repo,
+                            pullNumber = num,
+                            title = if (args.has("title")) args.optString("title") else null,
+                            body = if (args.has("body")) args.optString("body") else null,
+                            state = if (args.has("state")) args.optString("state") else null
+                        )
+                    ) {
+                        is ConnectorResult.Success -> ConnectorToolResult.Ok(
+                            JSONObject()
+                                .put("summary", "Updated PR #${res.data.number} in $owner/$repo")
+                                .put("pull_request", prToJson(res.data))
+                        )
+                        is ConnectorResult.Error -> mapError(res.code, res.message)
+                    }
+                }
+            ),
+            ConnectorToolSpec(
+                name = "github_merge_pr",
+                description = "Merge a pull request into its base branch (always requires explicit confirmation).",
+                parameters = mapOf(
+                    "owner" to Schema.string("Repository owner."),
+                    "repo" to Schema.string("Repository name."),
+                    "pull_number" to Schema.integer("Pull request number to merge."),
+                    "commit_title" to Schema.string("Optional merge commit title."),
+                    "merge_method" to Schema.enumeration(listOf("merge", "squash", "rebase"), "Merge strategy (default 'merge').")
+                ),
+                optionalParameters = listOf("owner", "repo", "commit_title", "merge_method"),
+                riskLevel = ToolRiskLevel.DESTRUCTIVE_CONFIRM,
+                alwaysRequireConfirmation = true,
+                summarizeAction = { args ->
+                    val repo = resolveRepo(args)?.let { "${it.first}/${it.second}" } ?: "selected repo"
+                    val num = args.optInt("pull_number", 0)
+                    val method = args.optString("merge_method", "merge").ifBlank { "merge" }
+                    "MERGE PR #$num in $repo ($method)" to "This merges the pull request into its target branch."
+                },
+                execute = { args ->
+                    val token = requireToken() ?: return@ConnectorToolSpec ConnectorToolResult.AuthRequired(
+                        ConnectorId.GITHUB, "GitHub is not connected."
+                    )
+                    val (owner, repo) = resolveRepo(args) ?: return@ConnectorToolSpec ConnectorToolResult.Error(
+                        ConnectorErrorCode.INVALID_PARAMS, "Provide valid owner and repo names."
+                    )
+                    val num = args.optInt("pull_number", 0)
+                    when (
+                        val res = restClient.mergePullRequest(
+                            token = token,
+                            owner = owner,
+                            repo = repo,
+                            pullNumber = num,
+                            commitTitle = if (args.has("commit_title")) args.optString("commit_title") else null,
+                            mergeMethod = args.optString("merge_method", "merge")
+                        )
+                    ) {
+                        is ConnectorResult.Success -> ConnectorToolResult.Ok(
+                            JSONObject()
+                                .put("summary", res.data.message)
+                                .put("merged", res.data.merged)
+                                .put("sha", res.data.sha)
+                                .put("pull_number", num)
+                        )
+                        is ConnectorResult.Error -> mapError(res.code, res.message)
+                    }
+                }
             )
         )
 
@@ -1573,7 +1915,9 @@ object GitHubConnectorTools {
             statusProvider = statusProvider,
             specs = specs,
             confirmationGate = confirmationGate,
-            extraPromptRules = "$defaultRepoRule Always push to a feature branch unless the user explicitly asks to push to main/master."
+            extraPromptRules = "$defaultRepoRule Always push to a feature branch unless the user explicitly asks to push to main/master.",
+            permissionManager = permissionManager,
+            readPermissionRequester = readPermissionRequester
         )
     }
 

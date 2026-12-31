@@ -95,23 +95,57 @@ class RssProvider(
 
         // RSS 2.0 <item>
         for (item in doc.select("item")) {
-            val title = item.selectFirst("title")?.text()?.trim().orEmpty().take(180)
+            val rawTitle = item.selectFirst("title")?.text()?.trim().orEmpty()
             val link = item.selectFirst("link")?.text()?.trim().orEmpty()
             val valid = validator.validate(link)
             if (valid !is RedirectValidator.ValidationResult.Allowed) continue
             val url = valid.normalizedUrl
-            if (title.isBlank() || !seen.add(url.lowercase(Locale.ROOT))) continue
+            if (rawTitle.isBlank() || !seen.add(url.lowercase(Locale.ROOT))) continue
 
-            val rawDesc = item.selectFirst("description")?.text().orEmpty()
-            val snippet = Jsoup.parse(rawDesc).text().trim().take(320)
+            val sourceEl = item.selectFirst("source")
+            val sourceTag = sourceEl?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            val sourceUrl = sourceEl?.attr("url")?.trim()?.takeIf { it.startsWith("http") }
+            val title = if (sourceTag != null && rawTitle.endsWith(" - $sourceTag")) {
+                rawTitle.removeSuffix(" - $sourceTag").trim().ifBlank { rawTitle }
+            } else {
+                rawTitle
+            }.take(180)
             val pubDate = item.selectFirst("pubDate")?.text()?.trim()?.takeIf { it.isNotEmpty() }
-            val sourceTag = item.selectFirst("source")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            val rawDesc = item.selectFirst("description")?.text().orEmpty()
+            val parsedDesc = Jsoup.parse(rawDesc).text().trim()
+            val descWithoutSource = if (sourceTag != null) {
+                parsedDesc.replace(sourceTag, "", ignoreCase = true).trim(' ', '-', '—', '–', '·', '\u00A0')
+            } else {
+                parsedDesc
+            }
+            val isRedundantDesc = parsedDesc.isBlank() ||
+                parsedDesc.equals(rawTitle, ignoreCase = true) ||
+                descWithoutSource.equals(title, ignoreCase = true) ||
+                descWithoutSource.length < 20
+            val snippet = if (isRedundantDesc && (sourceTag != null || pubDate != null)) {
+                buildString {
+                    if (sourceTag != null) append("Reported by ").append(sourceTag)
+                    if (sourceUrl != null) append(" (").append(extractSite(sourceUrl)).append(')')
+                    if (pubDate != null) {
+                        if (isNotEmpty()) append(" · ")
+                        append(pubDate)
+                    }
+                    if (parsedDesc.isNotBlank() && !parsedDesc.equals(rawTitle, ignoreCase = true)) {
+                        append(" — ").append(parsedDesc)
+                    }
+                }.take(320)
+            } else {
+                parsedDesc.take(320)
+            }
+            val siteLabel = sourceTag
+                ?: sourceUrl?.let { extractSite(it) }
+                ?: extractSite(url)
             out.add(
                 SearchResult(
                     title = title,
                     url = url,
                     snippet = snippet,
-                    siteName = sourceTag ?: extractSite(url),
+                    siteName = siteLabel,
                     providerName = name,
                     publishedDate = pubDate,
                     retrievedAtMillis = now

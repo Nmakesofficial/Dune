@@ -14,7 +14,8 @@ data class SearchResult(
     val siteName: String,
     val providerName: String,
     val publishedDate: String? = null,
-    val retrievedAtMillis: Long = System.currentTimeMillis()
+    val retrievedAtMillis: Long = System.currentTimeMillis(),
+    val reliability: String = ""
 )
 
 /**

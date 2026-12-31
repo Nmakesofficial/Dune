@@ -32,6 +32,7 @@ object SourceRanker {
         val seenUrl = HashSet<String>()
         val deduped = results.filter { seenUrl.add(SearchCoordinator.normalizeUrlKey(it.url)) }
 
+        val nowMs = System.currentTimeMillis()
         val scored = deduped.map { item ->
             val hayTitle = item.title.lowercase(Locale.ROOT)
             val haySnippet = item.snippet.lowercase(Locale.ROOT)
@@ -44,14 +45,31 @@ object SourceRanker {
                 if (haySnippet.contains(term)) score += 3
                 if (haySite.contains(term)) score += 2
             }
-            if (highAuthorityHints.any { hayUrl.contains(it) || haySite.contains(it) }) {
-                score += 8
+            val reliability = com.example.browser.search.SearchClassifier.assessReliability(
+                item.url,
+                item.siteName,
+                item.providerName
+            )
+            score += reliability.scoreBonus
+            if (highAuthorityHints.any { hayUrl.contains(it) || haySite.contains(it) } && reliability.scoreBonus < 8) {
+                score += 4
             }
-            if (lowQualityHints.any { haySite.contains(it) || hayUrl.contains(it) }) {
+            if (lowQualityHints.any { haySite.contains(it) || hayUrl.contains(it) } && reliability.scoreBonus >= 0) {
                 score -= 10
             }
-            if (!item.publishedDate.isNullOrBlank()) {
-                score += if (timeSensitive) 6 else 2
+            val parsedEpoch = com.example.browser.search.SearchClassifier.parseDateEpochMillis(item.publishedDate)
+            if (parsedEpoch != null) {
+                val ageDays = ((nowMs - parsedEpoch) / (24L * 60L * 60L * 1000L)).coerceAtLeast(0L)
+                score += when {
+                    timeSensitive && ageDays <= 14 -> 14
+                    timeSensitive && ageDays <= 60 -> 10
+                    timeSensitive && ageDays <= 365 -> 5
+                    timeSensitive && ageDays > 730 -> -6
+                    ageDays <= 365 -> 3
+                    else -> 1
+                }
+            } else if (!item.publishedDate.isNullOrBlank()) {
+                score += if (timeSensitive) 4 else 2
             }
             if (item.snippet.length >= 60) score += 2
             item to score

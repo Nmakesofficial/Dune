@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import com.example.security.AppLog
 import androidx.lifecycle.AndroidViewModel
@@ -9,20 +10,30 @@ import com.example.data.AiTaskStore
 import com.example.data.AppAnalytics
 import com.example.data.AppError
 import com.example.data.ChatHistoryStore
+import com.example.memory.AiMemoryState
+import com.example.memory.AiMemoryStore
+import com.example.memory.MemoryAndHistoryToolProvider
+import com.example.memory.MemoryCategory
 import com.example.data.ChatReplyRepository
 import com.example.data.ColabMcpAgentContext
 import com.example.data.ColabMcpClient
 import com.example.data.ColabMcpIntentHelper
 import com.example.data.ConnectorAction
 import com.example.data.ConnectorAvailabilityProvider
+import com.example.data.ConnectorCapability
 import com.example.data.ConnectorCommand
 import com.example.data.ConnectorConfirmationGate
 import com.example.data.ConnectorConnectionStatus
 import com.example.data.ConnectorId
 import com.example.data.ConnectorIntentParser
+import com.example.data.ConnectorPermissionDecision
+import com.example.data.ConnectorPermissionManager
+import com.example.data.ConnectorPermissionScope
 import com.example.data.ConnectorResult
 import com.example.data.ConnectorTokenVault
 import com.example.data.ConnectorToolResult
+import com.example.data.DeviceLocationOutcome
+import com.example.data.PendingPermissionRequestUi
 import com.example.data.ConnectorsStore
 import com.example.data.CustomConnectorClient
 import com.example.data.CustomConnectorTemplateBuilder
@@ -37,6 +48,10 @@ import com.example.data.GeminiRateLimitException
 import com.example.data.GitHubBranchPolicy
 import com.example.data.GitHubConnectorService
 import com.example.data.GitHubConnectorTools
+import com.example.data.ConnectorAccountManager
+import com.example.data.ConnectorRegistry
+import com.example.data.ConversationToolManager
+import com.example.data.GoogleDriveConnectorTools
 import com.example.data.GoogleDriveWorkspaceService
 import com.example.data.GoogleWorkspaceAuthManager
 import com.example.data.GoogleWorkspaceAuthStatus
@@ -49,7 +64,16 @@ import com.example.data.MapsConnectorTools
 import com.example.data.MapsLocationHelper
 import com.example.data.MarketDataService
 import com.example.data.NotebookFormatConverter
+import com.example.data.OAuthManager
 import com.example.data.PartialStreamException
+import com.example.notifications.AppNotificationManager
+import com.example.notifications.AutomationIntentParser
+import com.example.notifications.AutomationType
+import com.example.notifications.NotificationAutomation
+import com.example.notifications.NotificationAutomationScheduler
+import com.example.notifications.NotificationAutomationStore
+import com.example.notifications.NotificationDeepLink
+import com.example.notifications.NotificationPreferences
 import com.example.service.GenerationKeepAliveService
 import com.example.data.PreferencesRepository
 import com.example.data.SavedAiTaskData
@@ -105,7 +129,9 @@ import com.example.model.WishlistItem
 import org.json.JSONObject
 import com.example.ui.theme.detectLanguagesInText
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -164,9 +190,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingWorkspaceUnavailableAction: ((String) -> Unit)? = null
     private var pendingTaskWorkspaceAction: (suspend (String) -> Unit)? = null
     private var pendingConsentScope: WorkspaceAuthScope = WorkspaceAuthScope.DRIVE_AND_COLAB
+    val connectorPermissionManager = ConnectorPermissionManager(
+        application.getSharedPreferences(ConnectorPermissionManager.PREFS_NAME, Context.MODE_PRIVATE)
+    )
+    private var pendingPermissionDeferred: CompletableDeferred<ConnectorPermissionDecision>? = null
+    private var pendingOsLocationDeferred: CompletableDeferred<Boolean>? = null
     val connectorConfirmationGate = ConnectorConfirmationGate { pending ->
         _uiState.update { it.copy(pendingConnectorConfirmation = pending) }
     }
+    private val notificationStore = NotificationAutomationStore(application)
+    private val _notificationPrefs = MutableStateFlow(notificationStore.loadPreferences())
+    val notificationPrefs: StateFlow<NotificationPreferences> = _notificationPrefs.asStateFlow()
+    private val _notificationAutomations = MutableStateFlow(notificationStore.loadAutomations())
+    val notificationAutomations: StateFlow<List<NotificationAutomation>> = _notificationAutomations.asStateFlow()
+    private val aiMemoryStore = AiMemoryStore(application)
+    private val _aiMemoryState = MutableStateFlow(aiMemoryStore.load(null))
+    val aiMemoryState: StateFlow<AiMemoryState> = _aiMemoryState.asStateFlow()
 
     private data class TurnOptions(
         val thinking: Boolean,
@@ -216,6 +255,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         ConnectorTokenVault.setScope(normalized)
         GoogleWorkspaceAuthManager.hydrateFromVault()
         browserController.clearAllSessionData()
+        _aiMemoryState.value = aiMemoryStore.load(normalized)
         _uiState.update { it.withFreshChatContext(sessions = emptyList()) }
         if (normalized == null) return
         historyLoadJob = viewModelScope.launch {
@@ -298,6 +338,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     init {
         ConnectorTokenVault.init(application)
         GoogleWorkspaceAuthManager.hydrateFromVault()
+        NotificationAutomationScheduler.scheduleAllEnabled(application)
         startHistoryAutosave()
         viewModelScope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
@@ -536,7 +577,27 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         mutateActiveConnectors { current -> current - connector.id }
         _uiState.update {
             it.copy(
-                statusBannerMessage = if (isAr) "تم فصل $label" else "$label disconnected"
+                statusBannerMessage = if (isAr) {
+                    "تم إيقاف $label في هذه المحادثة (الحساب لا يزال متصلاً)"
+                } else {
+                    "$label turned off for this chat — account stays connected"
+                }
+            )
+        }
+    }
+
+    fun disconnectGoogleWorkspace() {
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        OAuthManager.revokeAllWorkspaceTokens()
+        _uiState.update { st ->
+            st.copy(
+                isGoogleWorkspaceAuthorized = false,
+                aiTaskState = st.aiTaskState.copy(isGoogleTaskAuthorized = false),
+                statusBannerMessage = if (isAr) {
+                    "تم فصل حساب Google وحذف رموز الدخول."
+                } else {
+                    "Google Workspace disconnected and OAuth tokens revoked."
+                }
             )
         }
     }
@@ -3460,6 +3521,111 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Handle natural-language notification / briefing automation requests immediately
+        val requestedAutomation = if (retryOf == null && text.isNotBlank() && imageUris.isEmpty() && attachedFiles.isEmpty()) {
+            AutomationIntentParser.parse(text)
+        } else {
+            null
+        }
+        if (requestedAutomation != null) {
+            val isAr = prefs.language == AppLanguage.ARABIC || containsArabic(text)
+            val resolvedAutomation = if (
+                requestedAutomation.type == AutomationType.STORE_WEBSITE_UPDATES &&
+                requestedAutomation.promptOrUrl.isBlank() &&
+                prefs.connectedStoreUrl.startsWith("https://")
+            ) {
+                requestedAutomation.copy(promptOrUrl = prefs.connectedStoreUrl)
+            } else {
+                requestedAutomation
+            }
+            upsertNotificationAutomation(resolvedAutomation)
+            val needsPerm = !AppNotificationManager.hasNotificationPermission(getApplication())
+            if (needsPerm) {
+                requestOsNotificationPermission()
+            }
+            val missingUrlNote = if (
+                resolvedAutomation.type == AutomationType.STORE_WEBSITE_UPDATES &&
+                !resolvedAutomation.promptOrUrl.startsWith("https://")
+            ) {
+                if (isAr) "\n\nملاحظة: أضف رابط HTTPS للمتجر أو الموقع من **الإعدادات ← الإشعارات والأتمتة** لبدء جلب التحديثات."
+                else "\n\nNote: Add your store or website's HTTPS feed URL in **Settings → Notifications & automations** to start polling updates."
+            } else ""
+            val gmailNote = if (
+                resolvedAutomation.type == AutomationType.GMAIL_DAILY_SUMMARY &&
+                GoogleWorkspaceAuthManager.getValidCachedTaskToken() == null
+            ) {
+                if (isAr) "\n\nملاحظة: اربط **Gmail** من الموصلات لتصلك ملخصات بريدك الحقيقية."
+                else "\n\nNote: Connect **Gmail** in Connectors so Dune can fetch your real inbox summary."
+            } else ""
+            val permNote = if (needsPerm) {
+                if (isAr) "\n\nاسمح بإذن الإشعارات الذي ظهر لك لتصلك التنبيهات في وقتها."
+                else "\n\nAllow the notification permission prompt so these briefings can be delivered."
+            } else ""
+            val confirmBody = if (isAr) {
+                "تمت جدولة **${resolvedAutomation.title}** (${resolvedAutomation.frequency.label(true)} عند **${resolvedAutomation.formattedTime()}**). يمكنك تعديلها أو إيقافها في أي وقت من **الإعدادات ← الإشعارات والأتمتة**.$missingUrlNote$gmailNote$permNote"
+            } else {
+                "Scheduled **${resolvedAutomation.title}** (${resolvedAutomation.frequency.label(false)} at **${resolvedAutomation.formattedTime()}**). You can edit, run, or disable it anytime in **Settings → Notifications & automations**.$missingUrlNote$gmailNote$permNote"
+            }
+            val nowAuto = System.currentTimeMillis()
+            val userAutoMsg = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                role = ChatRole.USER,
+                text = text,
+                timestampMillis = nowAuto,
+                detectedLanguages = detectLanguagesInText(text),
+                replyMode = ReplyMode.CHAT
+            )
+            val replyAutoMsg = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                role = ChatRole.ASSISTANT,
+                text = confirmBody,
+                headerTitle = if (isAr) "تمت جدولة الأتمتة" else "Automation scheduled",
+                timestampMillis = nowAuto + 1L,
+                isArabicReply = isAr,
+                detectedLanguages = detectLanguagesInText(confirmBody),
+                replyMode = ReplyMode.CHAT
+            )
+            if (isGhost) {
+                _uiState.update { state ->
+                    state.copy(
+                        isGhostMode = true,
+                        ghostMessages = state.ghostMessages + userAutoMsg + replyAutoMsg,
+                        inputText = if (clearComposer) "" else state.inputText
+                    )
+                }
+            } else {
+                val existingId = currentState.activeSessionId
+                if (existingId != null && currentState.sessions.any { it.id == existingId }) {
+                    _uiState.update { state ->
+                        state.copy(
+                            sessions = state.sessions.map { s ->
+                                if (s.id == existingId) s.copy(messages = s.messages + userAutoMsg + replyAutoMsg) else s
+                            },
+                            inputText = if (clearComposer) "" else state.inputText
+                        )
+                    }
+                } else {
+                    val newSession = ChatSession(
+                        id = UUID.randomUUID().toString(),
+                        title = text.take(40),
+                        messages = listOf(userAutoMsg, replyAutoMsg),
+                        updatedAtMillis = nowAuto,
+                        activeConnectorIds = currentState.draftConnectorIds
+                    )
+                    _uiState.update { state ->
+                        state.copy(
+                            sessions = listOf(newSession) + state.sessions,
+                            activeSessionId = newSession.id,
+                            draftConnectorIds = emptySet(),
+                            inputText = if (clearComposer) "" else state.inputText
+                        )
+                    }
+                }
+            }
+            if (isVoiceTurn) onReplyReady?.invoke(replyAutoMsg)
+            return
+        }
+
         // Handle natural-language connect/disconnect requests immediately right on screen
         val connectorCommand = if (retryOf == null && text.isNotBlank()) {
             ConnectorIntentParser.parse(text)
@@ -3934,6 +4100,28 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update { it.copy(pendingConnectOffer = offer) }
                     }
                 )
+                val readPermissionRequester: suspend (ConnectorId, String) -> ConnectorPermissionDecision = { connector, encodedDesc ->
+                    val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+                    val sepIdx = encodedDesc.indexOf('|')
+                    val capability = if (sepIdx > 0) {
+                        ConnectorCapability.forId(encodedDesc.substring(0, sepIdx))
+                            ?: ConnectorCapability.defaultForScope(connector, ConnectorPermissionScope.READ)
+                    } else {
+                        ConnectorCapability.defaultForScope(connector, ConnectorPermissionScope.READ)
+                    }
+                    val detail = if (sepIdx > 0) encodedDesc.substring(sepIdx + 1).trim() else encodedDesc.trim()
+                    requestConnectorPermission(
+                        connector = connector,
+                        scope = capability.scope,
+                        capability = capability,
+                        title = if (isAr) {
+                            "السماح بـ ${capability.label(true)} (${connector.displayName})؟"
+                        } else {
+                            "Allow ${capability.label(false).lowercase()} on ${connector.displayName}?"
+                        },
+                        description = if (detail.isNotBlank()) detail else capability.accessSummary(isAr)
+                    )
+                }
                 val gitHubProvider = GitHubConnectorTools.createProvider(
                     confirmationGate = connectorConfirmationGate,
                     gitHubService = gitHubService,
@@ -3943,24 +4131,39 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update { st ->
                             st.copy(connectorsState = st.connectorsState.copy(isGitHubConnected = false))
                         }
-                    }
+                    },
+                    permissionManager = connectorPermissionManager,
+                    readPermissionRequester = readPermissionRequester
                 )
                 val gmailProvider = GoogleWorkspaceConnectorTools.createGmailProvider(
                     confirmationGate = connectorConfirmationGate,
-                    taskService = workspaceTaskService
+                    taskService = workspaceTaskService,
+                    permissionManager = connectorPermissionManager,
+                    readPermissionRequester = readPermissionRequester
                 )
                 val docsProvider = GoogleWorkspaceConnectorTools.createDocsProvider(
                     confirmationGate = connectorConfirmationGate,
-                    taskService = workspaceTaskService
+                    taskService = workspaceTaskService,
+                    permissionManager = connectorPermissionManager,
+                    readPermissionRequester = readPermissionRequester
                 )
                 val sheetsProvider = GoogleWorkspaceConnectorTools.createSheetsProvider(
                     confirmationGate = connectorConfirmationGate,
-                    taskService = workspaceTaskService
+                    taskService = workspaceTaskService,
+                    permissionManager = connectorPermissionManager,
+                    readPermissionRequester = readPermissionRequester
+                )
+                val driveProvider = GoogleDriveConnectorTools.createProvider(
+                    confirmationGate = connectorConfirmationGate,
+                    driveService = googleDriveService,
+                    permissionManager = connectorPermissionManager,
+                    readPermissionRequester = readPermissionRequester
                 )
                 val mapsProvider = MapsConnectorTools.createProvider(
                     confirmationGate = connectorConfirmationGate,
                     mapsService = mapsService,
-                    locationProvider = { MapsLocationHelper.getLastKnownLocation(getApplication()) }
+                    locationProvider = { MapsLocationHelper.getLastKnownLocation(getApplication()) },
+                    locationRequester = { requestDeviceLocationViaSheet() }
                 )
                 val firebaseProvider = FirebaseFirestoreTools.createProvider(
                     confirmationGate = connectorConfirmationGate,
@@ -3970,7 +4173,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update { st ->
                             st.copy(connectorsState = st.connectorsState.copy(isFirebaseConnected = false))
                         }
-                    }
+                    },
+                    permissionManager = connectorPermissionManager,
+                    readPermissionRequester = readPermissionRequester
                 )
                 val customConnectorProvider = CustomConnectorTools.createProvider(
                     confirmationGate = connectorConfirmationGate,
@@ -3987,7 +4192,62 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                         persistConnectorMetadata()
+                    },
+                    permissionManager = connectorPermissionManager,
+                    readPermissionRequester = readPermissionRequester
+                )
+                val connectorRegistry = ConnectorRegistry(
+                    listOf(
+                        gitHubProvider,
+                        gmailProvider,
+                        docsProvider,
+                        sheetsProvider,
+                        driveProvider,
+                        mapsProvider,
+                        firebaseProvider,
+                        customConnectorProvider
+                    )
+                )
+                val accountManager = ConnectorAccountManager { buildConnectorStatuses(_uiState.value) }
+                val conversationToolManager = ConversationToolManager(accountManager)
+                val activeConversationProviders = conversationToolManager.filterProvidersForConversation(
+                    registry = connectorRegistry,
+                    activeConnectorIds = latestState.activeConnectorIds
+                )
+                val isGhostTurn = latestState.isGhostMode
+                val activeMemoryUid = historyOwner.value
+                if (!isGhostTurn && _aiMemoryState.value.enabled) {
+                    val extracted = AiMemoryStore.extractImportantMemories(promptForModel)
+                    if (extracted.isNotEmpty()) {
+                        var nextMem = _aiMemoryState.value
+                        extracted.forEach { (fact, cat, importance) ->
+                            val (updated, _) = aiMemoryStore.upsertMemory(
+                                uid = activeMemoryUid,
+                                rawText = fact,
+                                category = cat,
+                                importance = importance,
+                                sourceSessionId = latestState.activeSessionId
+                            )
+                            nextMem = updated
+                        }
+                        _aiMemoryState.value = nextMem
                     }
+                }
+                val memoryProvider = if (isGhostTurn) null else MemoryAndHistoryToolProvider(
+                    memoryStateProvider = { _aiMemoryState.value },
+                    saveMemoryFn = { fact, cat, importance ->
+                        val (updated, saved) = aiMemoryStore.upsertMemory(
+                            uid = historyOwner.value,
+                            rawText = fact,
+                            category = cat,
+                            importance = importance,
+                            sourceSessionId = _uiState.value.activeSessionId
+                        )
+                        _aiMemoryState.value = updated
+                        saved
+                    },
+                    sessionsProvider = { _uiState.value.sessions },
+                    activeSessionIdProvider = { _uiState.value.activeSessionId }
                 )
                 val reply = replyRepository.generateReply(
                     userText = promptForModel,
@@ -4011,15 +4271,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     colabMcp = colabMcpAgent,
                     browserTool = turnBrowserTool,
                     connectorAvailability = availabilityProvider,
-                    connectorProviders = listOf(
-                        gitHubProvider,
-                        gmailProvider,
-                        docsProvider,
-                        sheetsProvider,
-                        mapsProvider,
-                        firebaseProvider,
-                        customConnectorProvider
-                    ),
+                    connectorProviders = if (memoryProvider != null) {
+                        activeConversationProviders + memoryProvider
+                    } else {
+                        activeConversationProviders
+                    },
                     history = historySnapshot,
                     onStreamDelta = { accumulated -> upsertLiveStreamText(accumulated) },
                     onBrowserStatus = { activity ->
@@ -4244,6 +4500,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                AppNotificationManager.notifyAnswerReady(
+                    context = getApplication(),
+                    sessionId = targetSessionId,
+                    previewText = assistantMessage.text,
+                    isArabic = assistantMessage.isArabicReply,
+                    isGhost = isGhost
+                )
                 onReplyReady?.invoke(assistantMessage)
             } catch (e: PartialStreamException) {
                 AppLog.w("ChatViewModel", "Long stream interrupted after partial output (${e.partialText.length} chars)", e)
@@ -4699,7 +4962,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
      * Mirrors the real Firebase Auth user into the local profile (display only).
      * Firebase Auth remains the only source of truth for "signed in".
      */
-    fun syncAccountFromAuth(email: String, displayName: String?) {
+    fun syncAccountFromAuth(email: String, displayName: String?, photoUrl: String? = null) {
         val cleanEmail = email.trim()
         if (cleanEmail.isEmpty()) return
         val derivedName = displayName?.trim()?.takeIf { it.isNotEmpty() }
@@ -4710,7 +4973,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 .joinToString(" ") { part -> part.replaceFirstChar { ch -> ch.uppercaseChar() } }
                 .take(36)
         viewModelScope.launch {
-            preferencesRepository.syncAccount(email = cleanEmail, displayName = derivedName)
+            preferencesRepository.syncAccount(
+                email = cleanEmail,
+                displayName = derivedName,
+                photoUrl = photoUrl
+            )
         }
     }
 
@@ -4726,7 +4993,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         ExternalConnectorCredentials.clearAll()
         CustomConnectorTokenRegistry.clearAll()
         ConnectorTokenVault.clearCurrentScope()
-        viewModelScope.launch { colabMcpClient.resetSession() }
+        _aiMemoryState.value = aiMemoryStore.load(null)
+        viewModelScope.launch {
+            preferencesRepository.clearAccountPhoto()
+            colabMcpClient.resetSession()
+        }
         _uiState.update {
             it.copy(
                 isAccountSheetOpen = false,
@@ -4745,7 +5016,161 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 pendingConsentId = null,
                 pendingConsentIntentSender = null,
                 pendingConnectorConfirmation = null,
+                pendingPermissionRequest = null,
                 pendingConnectOffer = null
+            )
+        }
+        pendingPermissionDeferred?.complete(ConnectorPermissionDecision.DENY)
+        pendingPermissionDeferred = null
+        pendingOsLocationDeferred?.complete(false)
+        pendingOsLocationDeferred = null
+    }
+
+    private suspend fun requestConnectorPermission(
+        connector: ConnectorId,
+        scope: ConnectorPermissionScope,
+        title: String,
+        description: String,
+        preview: String = "",
+        capability: ConnectorCapability = ConnectorCapability.defaultForScope(connector, scope)
+    ): ConnectorPermissionDecision {
+        // Cancel any stale waiter before showing a new request.
+        pendingPermissionDeferred?.complete(ConnectorPermissionDecision.DENY)
+        val deferred = CompletableDeferred<ConnectorPermissionDecision>()
+        pendingPermissionDeferred = deferred
+        val ui = PendingPermissionRequestUi(
+            id = java.util.UUID.randomUUID().toString(),
+            connector = connector,
+            scope = scope,
+            title = title,
+            description = description,
+            preview = preview,
+            isDestructive = scope == ConnectorPermissionScope.DELETE,
+            allowAlwaysOption = scope != ConnectorPermissionScope.DELETE,
+            isPendingConfirmation = false,
+            capability = capability
+        )
+        _uiState.update { it.copy(pendingPermissionRequest = ui) }
+        return try {
+            withTimeoutOrNull(90_000L) { deferred.await() } ?: ConnectorPermissionDecision.DENY
+        } finally {
+            if (pendingPermissionDeferred === deferred) {
+                pendingPermissionDeferred = null
+            }
+            _uiState.update { st ->
+                if (st.pendingPermissionRequest?.id == ui.id) st.copy(pendingPermissionRequest = null) else st
+            }
+        }
+    }
+
+    private suspend fun requestDeviceLocationViaSheet(): DeviceLocationOutcome {
+        val app = getApplication<Application>()
+        val hasOsPerm = MapsLocationHelper.hasLocationPermission(app)
+        val alwaysAllowed = connectorPermissionManager.isAlwaysAllowed(ConnectorCapability.MAPS_LOCATION)
+        if (alwaysAllowed && hasOsPerm) {
+            return MapsLocationHelper.getCurrentOrLastKnownLocation(app)
+        }
+
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        val decision = requestConnectorPermission(
+            connector = ConnectorId.MAPS,
+            scope = ConnectorPermissionScope.LOCATION,
+            capability = ConnectorCapability.MAPS_LOCATION,
+            title = if (isAr) "السماح باستخدام موقع الجهاز؟" else "Allow Dune to use your location?",
+            description = if (isAr) {
+                "للعثور على أقرب الأماكن والمسارات الحقيقية حولك على خرائط Google دون الحاجة لكتابة مدينتك."
+            } else {
+                "Dune uses your device location to find real nearby places and directions on Google Maps without asking you to type your city."
+            }
+        )
+        if (decision == ConnectorPermissionDecision.DENY) {
+            return DeviceLocationOutcome.PermissionDenied
+        }
+        connectorPermissionManager.recordDecision(
+            ConnectorCapability.MAPS_LOCATION,
+            decision
+        )
+
+        val grantedNow = if (MapsLocationHelper.hasLocationPermission(app)) {
+            true
+        } else {
+            pendingOsLocationDeferred?.complete(false)
+            val osDeferred = CompletableDeferred<Boolean>()
+            pendingOsLocationDeferred = osDeferred
+            _uiState.update { it.copy(osLocationPermissionRequestId = it.osLocationPermissionRequestId + 1L) }
+            try {
+                withTimeoutOrNull(60_000L) { osDeferred.await() } ?: false
+            } finally {
+                if (pendingOsLocationDeferred === osDeferred) {
+                    pendingOsLocationDeferred = null
+                }
+            }
+        }
+        if (!grantedNow) {
+            return DeviceLocationOutcome.PermissionDenied
+        }
+        return MapsLocationHelper.getCurrentOrLastKnownLocation(app)
+    }
+
+    fun onOsLocationPermissionResult(granted: Boolean) {
+        val deferred = pendingOsLocationDeferred
+        pendingOsLocationDeferred = null
+        deferred?.complete(granted)
+    }
+
+    fun resolvePendingPermission(decision: ConnectorPermissionDecision) {
+        val pendingReq = _uiState.value.pendingPermissionRequest
+        if (pendingReq != null) {
+            _uiState.update { it.copy(pendingPermissionRequest = null) }
+            val deferred = pendingPermissionDeferred
+            pendingPermissionDeferred = null
+            deferred?.complete(decision)
+            return
+        }
+        val confirmation = _uiState.value.pendingConnectorConfirmation ?: return
+        when (decision) {
+            ConnectorPermissionDecision.ALLOW_ONCE -> {
+                approvePendingConnectorAction(confirmation.id)
+            }
+            ConnectorPermissionDecision.ALWAYS_ALLOW -> {
+                if (!confirmation.isDestructive && !confirmation.alwaysRequireConfirmation) {
+                    connectorPermissionManager.recordDecision(
+                        confirmation.capability,
+                        ConnectorPermissionDecision.ALWAYS_ALLOW
+                    )
+                }
+                approvePendingConnectorAction(confirmation.id)
+            }
+            ConnectorPermissionDecision.DENY -> {
+                rejectPendingConnectorAction(confirmation.id)
+            }
+        }
+    }
+
+    fun revokePermissionCapability(capability: ConnectorCapability) {
+        connectorPermissionManager.revoke(capability)
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        _uiState.update {
+            it.copy(
+                statusBannerMessage = if (isAr) {
+                    "تم إلغاء إذن ${capability.label(true)}"
+                } else {
+                    "Revoked ${capability.label(false)}"
+                }
+            )
+        }
+    }
+
+    fun resetAllConnectorPermissions() {
+        connectorPermissionManager.resetAll()
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        _uiState.update {
+            it.copy(
+                statusBannerMessage = if (isAr) {
+                    "تم إلغاء جميع الأذونات المحفوظة"
+                } else {
+                    "All saved permissions revoked"
+                }
             )
         }
     }
@@ -4848,7 +5273,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 chatHistoryStore.clear(uid)
                 aiTaskStore.clear(uid)
                 connectorsStore.clear(uid)
+                aiMemoryStore.deleteAccountFile(uid)
             }
+        }
+        _aiMemoryState.value = AiMemoryState()
+        viewModelScope.launch {
+            preferencesRepository.clearAccountPhoto()
         }
         historyOwner.value = null
         _uiState.update {
@@ -4862,6 +5292,121 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun updateConnectedStore(name: String, platform: String, url: String) {
         viewModelScope.launch {
             preferencesRepository.updateConnectedStore(name, platform, url)
+        }
+    }
+
+    fun updateNotificationPreferences(prefs: NotificationPreferences) {
+        notificationStore.savePreferences(prefs)
+        _notificationPrefs.value = prefs
+        NotificationAutomationScheduler.scheduleStoreUpdates(getApplication(), prefs)
+    }
+
+    fun setAiMemoryEnabled(enabled: Boolean) {
+        _aiMemoryState.value = aiMemoryStore.setEnabled(historyOwner.value, enabled)
+    }
+
+    fun upsertAiMemory(text: String, category: MemoryCategory, importance: Int, editingId: String? = null) {
+        val (updated, _) = aiMemoryStore.upsertMemory(
+            uid = historyOwner.value,
+            rawText = text,
+            category = category,
+            importance = importance,
+            editingId = editingId
+        )
+        _aiMemoryState.value = updated
+    }
+
+    fun deleteAiMemory(itemId: String) {
+        _aiMemoryState.value = aiMemoryStore.deleteMemory(historyOwner.value, itemId)
+    }
+
+    fun clearAllAiMemories() {
+        _aiMemoryState.value = aiMemoryStore.clearAll(historyOwner.value)
+    }
+
+    fun upsertNotificationAutomation(automation: NotificationAutomation) {
+        val next = notificationStore.upsert(automation)
+        _notificationAutomations.value = next
+        NotificationAutomationScheduler.schedule(getApplication(), automation)
+    }
+
+    fun toggleNotificationAutomation(automationId: String, enabled: Boolean) {
+        val current = notificationStore.loadAutomations()
+        val updatedItem = current.firstOrNull { it.id == automationId }?.copy(enabled = enabled) ?: return
+        val next = notificationStore.upsert(updatedItem)
+        _notificationAutomations.value = next
+        NotificationAutomationScheduler.schedule(getApplication(), updatedItem)
+    }
+
+    fun deleteNotificationAutomation(automationId: String) {
+        NotificationAutomationScheduler.cancel(getApplication(), automationId)
+        val next = notificationStore.delete(automationId)
+        _notificationAutomations.value = next
+    }
+
+    fun runNotificationAutomationNow(automationId: String) {
+        NotificationAutomationScheduler.runNow(getApplication(), automationId)
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        _uiState.update {
+            it.copy(
+                statusBannerMessage = if (isAr) "جارٍ تشغيل الأتمتة في الخلفية…" else "Running automation in the background…"
+            )
+        }
+    }
+
+    fun checkStoreFeedNow() {
+        NotificationAutomationScheduler.checkStoreFeedNow(getApplication())
+        val isAr = _uiState.value.preferences.language == AppLanguage.ARABIC
+        _uiState.update {
+            it.copy(
+                statusBannerMessage = if (isAr) "جارٍ فحص تحديثات الموقع…" else "Checking website feed for updates…"
+            )
+        }
+    }
+
+    fun refreshNotificationAutomationsFromStore() {
+        _notificationPrefs.value = notificationStore.loadPreferences()
+        _notificationAutomations.value = notificationStore.loadAutomations()
+    }
+
+    fun requestOsNotificationPermission() {
+        _uiState.update {
+            it.copy(osNotificationPermissionRequestId = it.osNotificationPermissionRequestId + 1L)
+        }
+    }
+
+    fun consumeOpenNotificationsSettingsRequest() {
+        _uiState.update { it.copy(openNotificationsSettingsRequestId = 0L) }
+    }
+
+    fun handleNotificationDeepLink(link: NotificationDeepLink) {
+        refreshNotificationAutomationsFromStore()
+        if (!link.sessionId.isNullOrBlank()) {
+            val target = _uiState.value.sessions.firstOrNull { it.id == link.sessionId }
+            if (target != null) {
+                _uiState.update {
+                    it.copy(
+                        isGhostMode = false,
+                        activeSessionId = target.id,
+                        isSettingsSheetOpen = false
+                    )
+                }
+            }
+        }
+        if (link.openNotificationsSettings) {
+            _uiState.update {
+                it.copy(
+                    isSettingsSheetOpen = true,
+                    openNotificationsSettingsRequestId = it.openNotificationsSettingsRequestId + 1L
+                )
+            }
+        } else if (!link.promptToOpen.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(
+                    inputText = link.promptToOpen,
+                    isSettingsSheetOpen = false
+                )
+            }
         }
     }
 

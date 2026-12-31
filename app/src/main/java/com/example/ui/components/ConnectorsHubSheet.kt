@@ -87,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.ConnectorCapability
 import com.example.data.MapsConnectorService
 import com.example.model.ConnectorHubTab
 import com.example.model.CustomConnectorProtocol
@@ -154,9 +155,13 @@ fun ConnectorsHubSheet(
     onClearMapsApiKey: () -> Unit,
     onSearchMaps: (query: String) -> Unit,
     onConnectGoogleWorkspace: () -> Unit,
+    onDisconnectGoogleWorkspace: () -> Unit = {},
     onOpenAiTaskHub: () -> Unit,
     onAskAiWithContext: (prompt: String) -> Unit,
-    onOpenExternalUrl: (url: String) -> Unit
+    onOpenExternalUrl: (url: String) -> Unit,
+    savedCapabilities: List<ConnectorCapability> = emptyList(),
+    onRevokeCapability: (ConnectorCapability) -> Unit = {},
+    onResetAllPermissions: () -> Unit = {}
 ) {
     val initialRoute = remember {
         when (state.activeTab) {
@@ -453,7 +458,10 @@ fun ConnectorsHubSheet(
                                 onSelectTab(ConnectorHubTab.CUSTOM)
                                 onSelectCustomConnector(id)
                                 route = ConnectorsRoute.CUSTOM_DETAIL
-                            }
+                            },
+                            savedCapabilities = savedCapabilities,
+                            onRevokeCapability = onRevokeCapability,
+                            onResetAllPermissions = onResetAllPermissions
                         )
 
                         ConnectorsRoute.GITHUB -> GitHubDetailContent(
@@ -505,6 +513,7 @@ fun ConnectorsHubSheet(
                             fontFamily = fontFamily,
                             onToggleConnector = onToggleConnector,
                             onConnectWorkspace = onConnectGoogleWorkspace,
+                            onDisconnectWorkspace = onDisconnectGoogleWorkspace,
                             onOpenAiTaskHub = onOpenAiTaskHub
                         )
 
@@ -563,7 +572,10 @@ private fun ConnectorsOverviewContent(
     onOpenWorkspace: () -> Unit,
     onOpenAiTasks: () -> Unit,
     onAddCustom: () -> Unit,
-    onOpenCustom: (String) -> Unit
+    onOpenCustom: (String) -> Unit,
+    savedCapabilities: List<ConnectorCapability>,
+    onRevokeCapability: (ConnectorCapability) -> Unit,
+    onResetAllPermissions: () -> Unit
 ) {
     val soft = rememberSoftPremiumTokens()
     val q = searchQuery.trim().lowercase()
@@ -795,6 +807,132 @@ private fun ConnectorsOverviewContent(
                     modifier = Modifier.size(18.dp)
                 )
             }
+        }
+    }
+
+    if (savedCapabilities.isNotEmpty() && q.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp)
+                .testTag("connectors_saved_permissions_section"),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                SectionLabel(
+                    text = if (isArabic) "الأذونات المحفوظة" else "Saved permissions",
+                    fontFamily = fontFamily
+                )
+                androidx.compose.material3.TextButton(
+                    onClick = onResetAllPermissions,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("permissions_revoke_all_button")
+                ) {
+                    Text(
+                        text = if (isArabic) "إلغاء الكل" else "Revoke all",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = fontFamily,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .border(
+                        width = 1.dp,
+                        color = soft.inkMuted.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(18.dp)
+                    )
+            ) {
+                savedCapabilities.forEachIndexed { idx, cap ->
+                    if (idx > 0) SoftPremiumDivider(insetStart = 58.dp)
+                    val wsConnector = workspaceConnectorFor(cap.connector)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp)
+                            .testTag("saved_permission_row_${cap.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (wsConnector != null) {
+                            ConnectorCircleBadge(
+                                connector = wsConnector,
+                                size = 32.dp,
+                                ringColor = soft.inkMuted.copy(alpha = 0.2f),
+                                ringWidth = 1.dp
+                            )
+                        } else {
+                            SoftPremiumIconWell(size = 32.dp, cornerRadius = 10.dp) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Key,
+                                    contentDescription = null,
+                                    tint = soft.inkPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = cap.label(isArabic),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = fontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.sp
+                                ),
+                                color = soft.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = cap.connector.displayName,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = fontFamily),
+                                color = soft.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        androidx.compose.material3.TextButton(
+                            onClick = { onRevokeCapability(cap) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("revoke_permission_${cap.id}")
+                        ) {
+                            Text(
+                                text = if (isArabic) "إلغاء" else "Revoke",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = fontFamily,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                text = if (isArabic) {
+                    "الأذونات المحفوظة هنا لا تتجاوز صلاحيات نظام Android أو OAuth."
+                } else {
+                    "Saved permissions never override Android system or OAuth scopes."
+                },
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = fontFamily),
+                color = soft.inkMuted.copy(alpha = 0.78f),
+                modifier = Modifier.padding(horizontal = 6.dp)
+            )
         }
     }
 
@@ -1738,6 +1876,7 @@ private fun WorkspaceDetailContent(
     fontFamily: FontFamily,
     onToggleConnector: (String) -> Unit,
     onConnectWorkspace: () -> Unit,
+    onDisconnectWorkspace: () -> Unit = {},
     onOpenAiTaskHub: () -> Unit
 ) {
     val soft = rememberSoftPremiumTokens()
@@ -1778,6 +1917,20 @@ private fun WorkspaceDetailContent(
                     color = soft.primaryInk,
                     modifier = Modifier.padding(start = 6.dp)
                 )
+            }
+            if (isAuthorized) {
+                SoftPremiumSecondaryButton(
+                    modifier = Modifier.fillMaxWidth().testTag("workspace_disconnect_button"),
+                    onClick = onDisconnectWorkspace
+                ) {
+                    Icon(Icons.Outlined.LinkOff, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = if (isArabic) "فصل حساب Google" else "Disconnect Google",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = fontFamily, fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
+                }
             }
         }
 

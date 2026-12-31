@@ -469,6 +469,7 @@ data class AdsPreferences(
 data class AccountProfile(
     val displayName: String = "Local Guest",
     val email: String = "",
+    val photoUrl: String = "",
     val lastNameChangedMillis: Long = 0L
 ) {
     fun canChangeName(nowMillis: Long = System.currentTimeMillis()): Boolean =
@@ -483,6 +484,25 @@ data class AccountProfile(
 
     fun nextEligibleChangeMillis(): Long =
         if (lastNameChangedMillis <= 0L) 0L else lastNameChangedMillis + NAME_CHANGE_COOLDOWN_MS
+
+    companion object {
+        private val GOOGLE_SIZE_SUFFIX = Regex("=s\\d+(-c)?$")
+
+        /** Accepts only HTTPS URLs and upgrades small Google profile thumbnails to s256 for sharp rendering. */
+        fun normalizePhotoUrl(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (!trimmed.startsWith("https://", ignoreCase = true)) return ""
+            return if (trimmed.contains("googleusercontent.com", ignoreCase = true)) {
+                if (GOOGLE_SIZE_SUFFIX.containsMatchIn(trimmed)) {
+                    trimmed.replace(GOOGLE_SIZE_SUFFIX, "=s256-c")
+                } else {
+                    trimmed
+                }
+            } else {
+                trimmed
+            }
+        }
+    }
 }
 
 @Immutable
@@ -647,6 +667,10 @@ data class ChatUiState(
     val pendingConsentId: String? = null,
     val pendingConsentIntentSender: android.content.IntentSender? = null,
     val pendingConnectorConfirmation: com.example.data.PendingConnectorConfirmationUi? = null,
+    val pendingPermissionRequest: com.example.data.PendingPermissionRequestUi? = null,
+    val osLocationPermissionRequestId: Long = 0L,
+    val osNotificationPermissionRequestId: Long = 0L,
+    val openNotificationsSettingsRequestId: Long = 0L,
     val pendingConnectOffer: com.example.data.ConnectOffer? = null,
     val aiTaskState: AiTaskUiState = AiTaskUiState(),
     val connectorsState: ExternalConnectorsUiState = ExternalConnectorsUiState(),

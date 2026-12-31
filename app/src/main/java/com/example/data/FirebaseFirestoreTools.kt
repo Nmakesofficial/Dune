@@ -304,7 +304,9 @@ object FirebaseFirestoreTools {
         oauthTokenProvider: () -> String? = { ExternalConnectorCredentials.firebaseToken },
         apiKeyProvider: () -> String? = { ExternalConnectorCredentials.firebaseApiKey },
         isExpiredProvider: () -> Boolean = { ExternalConnectorCredentials.isFirebaseExpired() },
-        onTokenExpired: () -> Unit = { ExternalConnectorCredentials.markFirebaseExpired() }
+        onTokenExpired: () -> Unit = { ExternalConnectorCredentials.markFirebaseExpired() },
+        permissionManager: ConnectorPermissionManager? = null,
+        readPermissionRequester: (suspend (ConnectorId, String) -> ConnectorPermissionDecision)? = null
     ): TypedConnectorToolProvider {
         val statusProvider: () -> ConnectorConnectionStatus = {
             when {
@@ -456,6 +458,7 @@ object FirebaseFirestoreTools {
                 ),
                 optionalParameters = listOf("project_id"),
                 riskLevel = ToolRiskLevel.DESTRUCTIVE_CONFIRM,
+                alwaysRequireConfirmation = true,
                 summarizeAction = { args ->
                     "DELETE Firestore doc '${args.optString("collection").trim()}/${args.optString("document_id").trim()}'" to
                         "This permanently removes the document from project '${resolveProject(args)}'."
@@ -483,7 +486,9 @@ object FirebaseFirestoreTools {
             confirmationGate = confirmationGate,
             extraPromptRules = defaultProjectIdProvider().takeIf { it.isNotBlank() }
                 ?.let { "Default connected Firebase project ID: `$it`." }
-                .orEmpty()
+                .orEmpty(),
+            permissionManager = permissionManager,
+            readPermissionRequester = readPermissionRequester
         )
     }
 }

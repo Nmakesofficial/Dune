@@ -413,4 +413,74 @@ class BrowserSearchAndResearchTest {
         assertFalse(err.isSuccess)
         assertTrue(err.results.isEmpty())
     }
+
+    @Test
+    fun wikipediaProvider_sendsCompliantWikimediaUserAgent() = runTest {
+        val validator = RedirectValidator(hostPolicy = loopbackTestPolicy, allowHttpScheme = true)
+        val fetcher = PageFetcher(redirectValidator = validator, respectRobotsTxt = false)
+        val base = server.url("").toString().trimEnd('/')
+        val wiki = WikipediaProvider(fetcher, baseUrlOverride = base)
+
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"query":{"search":[{"title":"Avengers: Doomsday","snippet":"Upcoming film","timestamp":"2026-12-20T00:00:00Z"}]}}""")
+        )
+        val res = wiki.search("Avengers Doomsday", isArabic = false, maxResults = 3)
+        assertTrue(res.isSuccess)
+        val recorded = server.takeRequest()
+        assertEquals(WikipediaProvider.WIKIMEDIA_USER_AGENT, recorded.getHeader("User-Agent"))
+        assertFalse(recorded.getHeader("User-Agent").orEmpty().contains("Mozilla/5.0"))
+    }
+
+    @Test
+    fun rssProvider_googleNewsEnrichesSourceAndSeparatesPublishers() = runTest {
+        val validator = RedirectValidator(hostPolicy = loopbackTestPolicy, allowHttpScheme = true)
+        val fetcher = PageFetcher(redirectValidator = validator, respectRobotsTxt = false)
+        val rss = RssProvider(fetcher)
+
+        val gnewsXml = """
+            <rss version="2.0"><channel>
+              <item>
+                <title>Doomsday Script Update - Variety</title>
+                <link>https://news.google.com/rss/articles/abc1</link>
+                <description><![CDATA[<a href="https://news.google.com/rss/articles/abc1">Doomsday Script Update</a> Variety]]></description>
+                <pubDate>Tue, 29 Dec 2026 10:00:00 GMT</pubDate>
+                <source url="https://variety.com">Variety</source>
+              </item>
+              <item>
+                <title>First Screenplay Details - The Hollywood Reporter</title>
+                <link>https://news.google.com/rss/articles/abc2</link>
+                <description></description>
+                <pubDate>Tue, 29 Dec 2026 09:00:00 GMT</pubDate>
+                <source url="https://www.hollywoodreporter.com">The Hollywood Reporter</source>
+              </item>
+              <item>
+                <title>Box Office Reaction - Yahoo</title>
+                <link>https://news.google.com/rss/articles/abc3</link>
+                <description></description>
+                <pubDate>Tue, 29 Dec 2026 08:00:00 GMT</pubDate>
+                <source url="https://www.yahoo.com">Yahoo</source>
+              </item>
+            </channel></rss>
+        """.trimIndent()
+        val parsed = rss.parseFeedXml(gnewsXml, 5, validator)
+        assertEquals(3, parsed.size)
+        assertEquals("Doomsday Script Update", parsed[0].title)
+        assertEquals("Variety", parsed[0].siteName)
+        assertTrue(parsed[0].snippet.contains("Reported by Variety (variety.com)"))
+        assertEquals("The Hollywood Reporter", parsed[1].siteName)
+
+        // Ensure SearchCoordinator does NOT collapse all 3 Google News publishers into 2 news.google.com items
+        val newsOnlyProvider = object : SearchProvider {
+            override val name = "RSS"
+            override suspend fun search(query: String, isArabic: Boolean, maxResults: Int, languageCode: String) =
+                ProviderSearchOutcome(name, parsed)
+        }
+        val coordinator = SearchCoordinator(listOf(newsOnlyProvider), useConfiguredProxy = false, maxResultsPerDomain = 2)
+        val resp = coordinator.search("Doomsday screenplay", isArabic = false, maxResults = 5)
+        assertEquals(3, resp.results.size)
+        assertEquals(3, resp.sitesUsed.size)
+    }
 }

@@ -128,6 +128,7 @@ fun DevAgentFullScreenIde(
     isGitHubConnected: Boolean = false,
     isPushingGitHub: Boolean = false,
     onPushToGitHub: () -> Unit = {},
+    onOpenAgentBuilder: () -> Unit = {},
     onRunColabMcp: (DevFileItem) -> Unit = {},
     onOpenExternalUrl: (String) -> Unit = {},
     onSelectFile: (String) -> Unit,
@@ -586,6 +587,37 @@ fun DevAgentFullScreenIde(
                                 isGitHubConnected -> if (isArabic) "رفع إلى GitHub" else "Push to GitHub"
                                 else -> if (isArabic) "ربط GitHub" else "GitHub"
                             },
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = uiFont,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.sp
+                            ),
+                            color = iconInk,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .border(0.6.dp, pillBorder, CircleShape)
+                            .clickable(role = Role.Button, onClick = onOpenAgentBuilder)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .testTag("dev_ide_agent_build_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Terminal,
+                            contentDescription = null,
+                            tint = iconInk,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (isArabic) "بناء بالوكيل" else "Agent Build",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontFamily = uiFont,
                                 fontWeight = FontWeight.Medium,

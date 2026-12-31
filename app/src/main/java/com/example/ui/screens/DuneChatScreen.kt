@@ -118,6 +118,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.agent.AgentViewModel
+import com.example.agent.ProjectAgentOverlay
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.FileExportHelper
@@ -222,6 +225,8 @@ fun DuneChatScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val securityState by securityViewModel.uiState.collectAsStateWithLifecycle()
+    val agentViewModel: AgentViewModel = viewModel()
+    val agentState by agentViewModel.uiState.collectAsStateWithLifecycle()
     val colors = DuneTheme.colors
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext ?: context }
@@ -809,6 +814,39 @@ fun DuneChatScreen(
             }
         } else if (action == PendingAudioAction.INLINE_DICTATION) {
             viewModel.showStatusBanner(voicePermissionNeededText)
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        viewModel.onOsLocationPermissionResult(granted)
+    }
+
+    LaunchedEffect(uiState.osLocationPermissionRequestId) {
+        if (uiState.osLocationPermissionRequestId > 0L) {
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    val notificationPrefs by viewModel.notificationPrefs.collectAsStateWithLifecycle()
+    val aiMemoryState by viewModel.aiMemoryState.collectAsStateWithLifecycle()
+    val notificationAutomations by viewModel.notificationAutomations.collectAsStateWithLifecycle()
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Permission state is queried fresh from AppNotificationManager */ }
+    LaunchedEffect(uiState.osNotificationPermissionRequestId) {
+        if (uiState.osNotificationPermissionRequestId > 0L &&
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
@@ -1811,6 +1849,7 @@ fun DuneChatScreen(
                     isGitHubConnected = uiState.connectorsState.isGitHubConnected,
                     isPushingGitHub = uiState.connectorsState.isBusy,
                     onPushToGitHub = { viewModel.pushDevProjectToGitHub(openDevMsg.id) },
+                    onOpenAgentBuilder = { agentViewModel.openForProject(openDevProject) },
                     onRunColabMcp = { file -> viewModel.runDevFileOnColabMcp(openDevMsg.id, file.path) },
                     onOpenExternalUrl = ::openExternalUrl,
                     onSelectFile = { path -> viewModel.selectDevFile(openDevMsg.id, path) },
@@ -1848,6 +1887,39 @@ fun DuneChatScreen(
                     onClose = viewModel::closeDevIde
                 )
             }
+        }
+
+        // Autonomous project-building agent overlay (plan, live tool steps, diffs, approvals, undo)
+        AnimatedVisibility(
+            visible = agentState.isVisible,
+            enter = slideInVertically(tween(260)) { it / 10 } + fadeIn(tween(200)),
+            exit = slideOutVertically(tween(210)) { it / 10 } + fadeOut(tween(160)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            ProjectAgentOverlay(
+                state = agentState,
+                onClose = agentViewModel::close,
+                onPromptChanged = agentViewModel::onPromptChanged,
+                onStartBuild = agentViewModel::startBuild,
+                onResumeBuild = agentViewModel::resumeBuild,
+                onStopRun = agentViewModel::stopRun,
+                onNewWorkspace = { agentViewModel.startNewWorkspace() },
+                onUndo = agentViewModel::undoLatestSnapshot,
+                onExportZip = {
+                    val zip = agentViewModel.exportZip()
+                    if (zip != null) {
+                        launchSafExport(PendingSafExport.Attachment(zip))
+                    } else {
+                        scope.launch {
+                            snackbarHostState.showSnackbar("No files to export yet.")
+                        }
+                    }
+                },
+                onResolveApproval = agentViewModel::resolveDeleteApproval,
+                onSelectTab = agentViewModel::selectTab,
+                onGitHubTargetChanged = agentViewModel::onGitHubTargetChanged,
+                onReadFile = agentViewModel::readWorkspaceFile
+            )
         }
 
         // Full-screen Settings page overlay (Themes, Voice, Fonts, Parental, Usage, Plans, Permissions, Ads, Legal)
@@ -1916,6 +1988,21 @@ fun DuneChatScreen(
                 onShareParentalDigest = ::shareParentalDigest,
                 onSelectPlan = { plan -> viewModel.purchasePlan(context, plan) },
                 onUpdateAds = viewModel::updateAds,
+                notificationPrefs = notificationPrefs,
+                notificationAutomations = notificationAutomations,
+                onUpdateNotificationPrefs = viewModel::updateNotificationPreferences,
+                onCheckStoreFeedNow = viewModel::checkStoreFeedNow,
+                onUpsertAutomation = viewModel::upsertNotificationAutomation,
+                onToggleAutomation = viewModel::toggleNotificationAutomation,
+                onDeleteAutomation = viewModel::deleteNotificationAutomation,
+                onRunAutomationNow = viewModel::runNotificationAutomationNow,
+                openNotificationsInitially = uiState.openNotificationsSettingsRequestId > 0L,
+                onConsumedInitialNotificationsPage = viewModel::consumeOpenNotificationsSettingsRequest,
+                memoryState = aiMemoryState,
+                onSetMemoryEnabled = viewModel::setAiMemoryEnabled,
+                onUpsertMemory = viewModel::upsertAiMemory,
+                onDeleteMemory = viewModel::deleteAiMemory,
+                onClearAllMemories = viewModel::clearAllAiMemories,
                 securityViewModel = securityViewModel,
                 adminViewModel = adminViewModel
             )
@@ -2134,6 +2221,10 @@ fun DuneChatScreen(
             ) + fadeOut(tween(160)),
             modifier = Modifier.fillMaxSize()
         ) {
+            val grantsVersion by viewModel.connectorPermissionManager.grantsVersion.collectAsStateWithLifecycle()
+            val savedCapabilities = remember(grantsVersion) {
+                viewModel.connectorPermissionManager.allAlwaysAllowedCapabilities()
+            }
             ConnectorsHubSheet(
                 state = uiState.connectorsState,
                 isGoogleWorkspaceAuthorized = uiState.isGoogleWorkspaceAuthorized,
@@ -2163,6 +2254,7 @@ fun DuneChatScreen(
                 onClearMapsApiKey = viewModel::clearMapsApiKey,
                 onSearchMaps = viewModel::searchMapsPlaces,
                 onConnectGoogleWorkspace = viewModel::connectGoogleWorkspace,
+                onDisconnectGoogleWorkspace = viewModel::disconnectGoogleWorkspace,
                 onOpenAiTaskHub = {
                     viewModel.dismissConnectorsHub()
                     viewModel.openAiTaskSheet()
@@ -2170,7 +2262,10 @@ fun DuneChatScreen(
                 onAskAiWithContext = { prompt ->
                     viewModel.sendConnectorPromptToChat(uiState.connectorsState.activeTab, prompt)
                 },
-                onOpenExternalUrl = ::openExternalUrl
+                onOpenExternalUrl = ::openExternalUrl,
+                savedCapabilities = savedCapabilities,
+                onRevokeCapability = viewModel::revokePermissionCapability,
+                onResetAllPermissions = viewModel::resetAllConnectorPermissions
             )
         }
 
@@ -2212,53 +2307,33 @@ fun DuneChatScreen(
             )
         }
 
-        // Confirmation gate dialog before any connector send, edit, or delete action
-        uiState.pendingConnectorConfirmation?.let { pending ->
-            androidx.compose.material3.AlertDialog(
-                onDismissRequest = { viewModel.rejectPendingConnectorAction(pending.id) },
-                title = {
-                    androidx.compose.material3.Text(
-                        text = if (isArabicUi) {
-                            if (pending.isDestructive) "تأكيد إجراء حذف (${pending.connector.displayName})"
-                            else "تأكيد إجراء (${pending.connector.displayName})"
-                        } else {
-                            if (pending.isDestructive) "Confirm delete (${pending.connector.displayName})"
-                            else "Confirm action (${pending.connector.displayName})"
-                        }
-                    )
-                },
-                text = {
-                    androidx.compose.foundation.layout.Column {
-                        androidx.compose.material3.Text(
-                            text = pending.summary,
-                            style = androidx.compose.material3.MaterialTheme.typography.titleSmall
-                        )
-                        if (pending.preview.isNotBlank()) {
-                            androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
-                            androidx.compose.material3.Text(
-                                text = pending.preview,
-                                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                                color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                },
-                confirmButton = {
-                    androidx.compose.material3.Button(
-                        onClick = { viewModel.approvePendingConnectorAction(pending.id) },
-                        modifier = Modifier.testTag("connector_confirm_approve_button")
-                    ) {
-                        androidx.compose.material3.Text(if (isArabicUi) "تأكيد" else "Confirm")
-                    }
-                },
-                dismissButton = {
-                    androidx.compose.material3.TextButton(
-                        onClick = { viewModel.rejectPendingConnectorAction(pending.id) },
-                        modifier = Modifier.testTag("connector_confirm_cancel_button")
-                    ) {
-                        androidx.compose.material3.Text(if (isArabicUi) "إلغاء" else "Cancel")
-                    }
-                }
+        // Unified Material 3 permission bottom sheet (Device Location, Gmail, GitHub, Docs, Sheets, Firebase, Custom)
+        val activePermissionSheet = uiState.pendingPermissionRequest
+            ?: uiState.pendingConnectorConfirmation?.let { pending ->
+                com.example.data.PendingPermissionRequestUi(
+                    id = pending.id,
+                    connector = pending.connector,
+                    scope = pending.scope,
+                    title = if (isArabicUi) {
+                        if (pending.isDestructive) "تأكيد الحذف (${pending.connector.displayName})"
+                        else "السماح بهذا الإجراء (${pending.connector.displayName})؟"
+                    } else {
+                        if (pending.isDestructive) "Confirm delete (${pending.connector.displayName})"
+                        else "Allow this ${pending.connector.displayName} action?"
+                    },
+                    description = pending.summary,
+                    preview = pending.preview,
+                    isDestructive = pending.isDestructive,
+                    allowAlwaysOption = !pending.isDestructive && !pending.alwaysRequireConfirmation,
+                    isPendingConfirmation = true,
+                    capability = pending.capability
+                )
+            }
+        activePermissionSheet?.let { request ->
+            com.example.ui.components.ConnectorPermissionBottomSheet(
+                request = request,
+                isArabic = isArabicUi,
+                onDecision = viewModel::resolvePendingPermission
             )
         }
 

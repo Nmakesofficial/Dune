@@ -5,13 +5,23 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.os.Build
+import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
 import com.example.model.MapsPlaceResult
 import com.example.security.AppLog
 import com.google.firebase.ai.type.Schema
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import kotlin.math.asin
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -44,10 +54,16 @@ sealed interface DeviceLocationOutcome {
 }
 
 /**
- * Checks runtime location permission and retrieves the best cached device coordinate
- * without forcing permission crashes or hanging on GPS fixes.
+ * Checks runtime location permission and retrieves the freshest device coordinate
+ * (active one-shot fix on API 30+, falling back cleanly to cached last-known location).
  */
 object MapsLocationHelper {
+    fun hasLocationPermission(context: Context): Boolean {
+        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        return fine || coarse
+    }
+
     fun getLastKnownLocation(context: Context): DeviceLocationOutcome {
         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -75,6 +91,64 @@ object MapsLocationHelper {
             DeviceLocationOutcome.Unavailable
         }
     }
+
+    suspend fun getCurrentOrLastKnownLocation(
+        context: Context,
+        timeoutMs: Long = 6_000L
+    ): DeviceLocationOutcome {
+        if (!hasLocationPermission(context)) return DeviceLocationOutcome.PermissionDenied
+        val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            ?: return DeviceLocationOutcome.Unavailable
+        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val candidateProviders = buildList {
+                if (fine && runCatching { manager.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) {
+                    add(LocationManager.GPS_PROVIDER)
+                }
+                if (runCatching { manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
+                    add(LocationManager.NETWORK_PROVIDER)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    runCatching { manager.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false)
+                ) {
+                    add(LocationManager.FUSED_PROVIDER)
+                }
+            }
+            for (provider in candidateProviders) {
+                val fresh = withTimeoutOrNull(timeoutMs / candidateProviders.size.coerceAtLeast(1)) {
+                    suspendCancellableCoroutine<Location?> { cont ->
+                        val signal = CancellationSignal()
+                        cont.invokeOnCancellation { signal.cancel() }
+                        try {
+                            manager.getCurrentLocation(provider, signal, ContextCompat.getMainExecutor(context)) { loc ->
+                                if (cont.isActive) cont.resume(loc)
+                            }
+                        } catch (_: SecurityException) {
+                            if (cont.isActive) cont.resume(null)
+                        } catch (_: Exception) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                }
+                if (fresh != null) {
+                    return DeviceLocationOutcome.Granted(DeviceCoords(fresh.latitude, fresh.longitude))
+                }
+            }
+        }
+        return getLastKnownLocation(context)
+    }
+
+    fun haversineKm(a: DeviceCoords, b: DeviceCoords): Double {
+        val r = 6371.0
+        val dLat = Math.toRadians(b.latitude - a.latitude)
+        val dLon = Math.toRadians(b.longitude - a.longitude)
+        val lat1 = Math.toRadians(a.latitude)
+        val lat2 = Math.toRadians(b.latitude)
+        val h = sin(dLat / 2).pow(2) + cos(lat1) * cos(lat2) * sin(dLon / 2).pow(2)
+        val c = 2 * asin(sqrt(h.coerceIn(0.0, 1.0)))
+        return Math.round(r * c * 100.0) / 100.0
+    }
 }
 
 /**
@@ -86,10 +160,12 @@ object MapsLocationHelper {
 class MapsGeoClient(
     private val nominatimBaseUrl: String = DEFAULT_NOMINATIM_BASE,
     private val osrmBaseUrl: String = DEFAULT_OSRM_BASE,
+    private val overpassBaseUrl: String = DEFAULT_OVERPASS_BASE,
     private val allowLocalHttpForTesting: Boolean = false
 ) {
     private val cleanNominatim = nominatimBaseUrl.trimEnd('/')
     private val cleanOsrm = osrmBaseUrl.trimEnd('/')
+    private val cleanOverpass = overpassBaseUrl.trimEnd('/')
 
     suspend fun searchNearby(
         query: String,
@@ -99,55 +175,169 @@ class MapsGeoClient(
     ): ConnectorResult<List<MapsPlaceResult>> = withContext(Dispatchers.IO) {
         val clean = query.trim()
         if (clean.length < 2) {
-            return@withContext ConnectorResult.Error("Provide a place category or name (e.g. 'coffee', 'pharmacy').", 400)
+            return@withContext ConnectorResult.Error("Provide a place category or name (e.g. 'coffee', 'river', 'pharmacy').", 400)
         }
-        val delta = (radiusKm.coerceIn(0.5, 50.0) / 111.0)
-        val left = coords.longitude - delta
-        val right = coords.longitude + delta
-        val top = coords.latitude + delta
-        val bottom = coords.latitude - delta
-        val encoded = URLEncoder.encode(clean, "UTF-8")
-        val url = "$cleanNominatim/search?format=jsonv2&q=$encoded&bounded=1&viewbox=$left,$top,$right,$bottom&limit=${limit.coerceIn(1, 15)}"
+        val effectiveRadius = radiusKm.coerceIn(0.5, 50.0)
+        val osmTagFilter = matchOverpassFeatureTag(clean)
+        val collected = mutableListOf<MapsPlaceResult>()
+
+        // 1) Query Overpass API first for natural, water, transport, and POI features for true proximity.
+        if (osmTagFilter != null) {
+            val overpassHits = queryOverpassFeatures(
+                tagFilters = osmTagFilter,
+                coords = coords,
+                radiusMeters = (maxOf(effectiveRadius, 15.0) * 1000.0).toInt().coerceAtMost(50_000),
+                limit = limit.coerceIn(1, 15)
+            )
+            collected.addAll(overpassHits)
+        }
+
+        // 2) Query Nominatim bounded viewbox if we still want more/general results.
+        if (collected.size < limit.coerceIn(1, 15)) {
+            val delta = (effectiveRadius / 111.0)
+            val left = coords.longitude - delta
+            val right = coords.longitude + delta
+            val top = coords.latitude + delta
+            val bottom = coords.latitude - delta
+            val encoded = URLEncoder.encode(clean, "UTF-8")
+            val url = "$cleanNominatim/search?format=jsonv2&q=$encoded&bounded=1&viewbox=$left,$top,$right,$bottom&limit=${limit.coerceIn(1, 15)}"
+            var conn: HttpURLConnection? = null
+            try {
+                conn = openConnection(url)
+                val code = conn.responseCode
+                val body = readBody(conn)
+                if (code !in 200..299 && collected.isEmpty()) {
+                    return@withContext ConnectorResult.Error("Nearby search failed (HTTP $code).", code)
+                }
+                if (code in 200..299) {
+                    val arr = JSONArray(body)
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optJSONObject(i) ?: continue
+                        val lat = p.optString("lat").toDoubleOrNull() ?: continue
+                        val lon = p.optString("lon").toDoubleOrNull() ?: continue
+                        val display = p.optString("display_name")
+                        val name = p.optString("name").ifBlank { display.substringBefore(',').trim() }
+                        collected.add(
+                            MapsPlaceResult(
+                                name = name.ifBlank { clean },
+                                address = display,
+                                latitude = lat,
+                                longitude = lon,
+                                mapsUrl = MapsConnectorService.buildGoogleMapsSearchUrl("$lat,$lon"),
+                                category = p.optString("type").replace('_', ' ')
+                            )
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: SocketTimeoutException) {
+                if (collected.isEmpty()) return@withContext ConnectorResult.Error("Timed out searching nearby places.", 0)
+            } catch (_: UnknownHostException) {
+                if (collected.isEmpty()) return@withContext ConnectorResult.Error("No internet connection for maps search.", 0)
+            } catch (e: IOException) {
+                AppLog.w(TAG, "searchNearby IO error: ${e.javaClass.simpleName}")
+                if (collected.isEmpty()) return@withContext ConnectorResult.Error("Network error while searching nearby places.", 0)
+            } catch (e: Exception) {
+                AppLog.w(TAG, "searchNearby error: ${e.javaClass.simpleName}")
+                if (collected.isEmpty()) return@withContext ConnectorResult.Error("Failed to search nearby places.", 0)
+            } finally {
+                conn?.disconnect()
+            }
+        }
+
+        // Deduplicate by lowercase name keeping the closest coordinate to user coords.
+        val sortedClosest = collected
+            .sortedBy { MapsLocationHelper.haversineKm(coords, DeviceCoords(it.latitude, it.longitude)) }
+            .distinctBy { it.name.trim().lowercase(Locale.ROOT) }
+            .take(limit.coerceIn(1, 15))
+        ConnectorResult.Success(sortedClosest)
+    }
+
+    private fun matchOverpassFeatureTag(rawQuery: String): List<Pair<String, String>>? {
+        val q = rawQuery.trim().lowercase(Locale.ROOT)
+        return when {
+            q.contains("river") || q.contains("نهر") -> listOf("waterway" to "river")
+            q.contains("waterfall") || q.contains("شلال") -> listOf("waterway" to "waterfall")
+            q.contains("stream") || q.contains("creek") || q.contains("وادي") -> listOf("waterway" to "stream")
+            q.contains("lake") || q.contains("pond") || q.contains("بحيرة") -> listOf("natural" to "water")
+            q.contains("beach") || q.contains("شاطئ") -> listOf("natural" to "beach")
+            q.contains("peak") || q.contains("mountain") || q.contains("جبل") || q.contains("قمة") -> listOf("natural" to "peak")
+            q.contains("airport") || q.contains("مطار") -> listOf("aeroway" to "aerodrome")
+            q.contains("restaurant") || q.contains("food") || q.contains("مطعم") || q.contains("مطاعم") -> listOf("amenity" to "restaurant")
+            q.contains("cafe") || q.contains("coffee") || q.contains("مقهى") || q.contains("قهوة") || q.contains("كافيه") -> listOf("amenity" to "cafe")
+            q.contains("hotel") || q.contains("فندق") || q.contains("فنادق") -> listOf("tourism" to "hotel")
+            q.contains("attraction") || q.contains("tourist") || q.contains("landmark") || q.contains("معلم") || q.contains("سياح") -> listOf("tourism" to "attraction")
+            q.contains("park") || q.contains("حديقة") || q.contains("منتزه") -> listOf("leisure" to "park")
+            q.contains("hospital") || q.contains("مستشفى") -> listOf("amenity" to "hospital")
+            q.contains("pharmacy") || q.contains("صيدلية") -> listOf("amenity" to "pharmacy")
+            q.contains("mosque") || q.contains("مسجد") || q.contains("جامع") -> listOf("amenity" to "place_of_worship")
+            q.contains("gas") || q.contains("fuel") || q.contains("وقود") || q.contains("بنزين") -> listOf("amenity" to "fuel")
+            q.contains("around me") || q.contains("nearby") || q.contains("what is here") || q.contains("حولي") || q.contains("بالقرب") -> listOf(
+                "tourism" to "attraction",
+                "leisure" to "park",
+                "amenity" to "restaurant",
+                "amenity" to "cafe"
+            )
+            else -> null
+        }
+    }
+
+    private fun queryOverpassFeatures(
+        tagFilters: List<Pair<String, String>>,
+        coords: DeviceCoords,
+        radiusMeters: Int,
+        limit: Int
+    ): List<MapsPlaceResult> {
+        val clauses = tagFilters.joinToString(separator = "") { (k, v) ->
+            "node[\"$k\"=\"$v\"](around:$radiusMeters,${coords.latitude},${coords.longitude});" +
+                "way[\"$k\"=\"$v\"](around:$radiusMeters,${coords.latitude},${coords.longitude});" +
+                "relation[\"$k\"=\"$v\"](around:$radiusMeters,${coords.latitude},${coords.longitude});"
+        }
+        val ql = "[out:json][timeout:10];($clauses);out center tags ${limit * 4};"
         var conn: HttpURLConnection? = null
-        try {
+        return try {
+            val encoded = URLEncoder.encode(ql, "UTF-8")
+            val url = "$cleanOverpass/api/interpreter?data=$encoded"
             conn = openConnection(url)
-            val code = conn.responseCode
+            if (conn.responseCode !in 200..299) return emptyList()
             val body = readBody(conn)
-            if (code !in 200..299) {
-                return@withContext ConnectorResult.Error("Nearby search failed (HTTP $code).", code)
-            }
-            val arr = JSONArray(body)
-            val results = ArrayList<MapsPlaceResult>(arr.length())
-            for (i in 0 until arr.length()) {
-                val p = arr.optJSONObject(i) ?: continue
-                val lat = p.optString("lat").toDoubleOrNull() ?: continue
-                val lon = p.optString("lon").toDoubleOrNull() ?: continue
-                val display = p.optString("display_name")
-                val name = p.optString("name").ifBlank { display.substringBefore(',').trim() }
-                results.add(
-                    MapsPlaceResult(
-                        name = name.ifBlank { clean },
-                        address = display,
-                        latitude = lat,
-                        longitude = lon,
-                        mapsUrl = MapsConnectorService.buildGoogleMapsSearchUrl("$lat,$lon"),
-                        category = p.optString("type").replace('_', ' ')
+            val elements = JSONObject(body).optJSONArray("elements") ?: return emptyList()
+            val fallbackCategory = tagFilters.firstOrNull()?.second ?: "place"
+            buildList {
+                for (i in 0 until elements.length()) {
+                    val el = elements.optJSONObject(i) ?: continue
+                    val tags = el.optJSONObject("tags") ?: continue
+                    val name = tags.optString("name").ifBlank { tags.optString("name:en") }.trim()
+                    if (name.isBlank()) continue
+                    val center = el.optJSONObject("center")
+                    val lat = center?.optDouble("lat") ?: el.optDouble("lat", Double.NaN)
+                    val lon = center?.optDouble("lon") ?: el.optDouble("lon", Double.NaN)
+                    if (lat.isNaN() || lon.isNaN()) continue
+                    val categoryLabel = tags.optString("amenity")
+                        .ifBlank { tags.optString("tourism") }
+                        .ifBlank { tags.optString("waterway") }
+                        .ifBlank { tags.optString("natural") }
+                        .ifBlank { tags.optString("aeroway") }
+                        .ifBlank { tags.optString("leisure") }
+                        .ifBlank { fallbackCategory }
+                        .replace('_', ' ')
+                    add(
+                        MapsPlaceResult(
+                            name = name,
+                            address = tags.optString("addr:street").ifBlank {
+                                "${categoryLabel.replaceFirstChar { it.uppercase() }} near ${String.format(Locale.US, "%.4f, %.4f", lat, lon)}"
+                            },
+                            latitude = lat,
+                            longitude = lon,
+                            mapsUrl = MapsConnectorService.buildGoogleMapsSearchUrl("$lat,$lon"),
+                            category = categoryLabel
+                        )
                     )
-                )
+                }
             }
-            ConnectorResult.Success(results)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: SocketTimeoutException) {
-            ConnectorResult.Error("Timed out searching nearby places.", 0)
-        } catch (_: UnknownHostException) {
-            ConnectorResult.Error("No internet connection for maps search.", 0)
-        } catch (e: IOException) {
-            AppLog.w(TAG, "searchNearby IO error: ${e.javaClass.simpleName}")
-            ConnectorResult.Error("Network error while searching nearby places.", 0)
-        } catch (e: Exception) {
-            AppLog.w(TAG, "searchNearby error: ${e.javaClass.simpleName}")
-            ConnectorResult.Error("Failed to search nearby places.", 0)
+        } catch (_: Exception) {
+            emptyList()
         } finally {
             conn?.disconnect()
         }
@@ -310,6 +500,7 @@ class MapsGeoClient(
         private const val TIMEOUT_MS = 12_000
         const val DEFAULT_NOMINATIM_BASE = "https://nominatim.openstreetmap.org"
         const val DEFAULT_OSRM_BASE = "https://router.project-osrm.org"
+        const val DEFAULT_OVERPASS_BASE = "https://overpass-api.de"
         private val LAT_LON_REGEX = Regex("^\\s*(-?\\d{1,2}(?:\\.\\d+)?)\\s*,\\s*(-?\\d{1,3}(?:\\.\\d+)?)\\s*$")
     }
 }
@@ -324,8 +515,11 @@ object MapsConnectorTools {
         mapsService: MapsConnectorService = MapsConnectorService(),
         geoClient: MapsGeoClient = MapsGeoClient(),
         apiKeyProvider: () -> String? = { ExternalConnectorCredentials.googleMapsApiKey },
-        locationProvider: () -> DeviceLocationOutcome = { DeviceLocationOutcome.PermissionDenied }
+        locationProvider: () -> DeviceLocationOutcome = { DeviceLocationOutcome.PermissionDenied },
+        locationRequester: (suspend () -> DeviceLocationOutcome)? = null
     ): TypedConnectorToolProvider {
+        suspend fun resolveDeviceLocation(): DeviceLocationOutcome =
+            locationRequester?.invoke() ?: locationProvider()
         fun mapError(code: Int, message: String): ConnectorToolResult = when (code) {
             404 -> ConnectorToolResult.Error(ConnectorErrorCode.NOT_FOUND, message)
             400 -> ConnectorToolResult.Error(ConnectorErrorCode.INVALID_PARAMS, message)
@@ -392,18 +586,18 @@ object MapsConnectorTools {
                             is ConnectorResult.Error -> return@ConnectorToolSpec mapError(g.code, g.message)
                         }
                     } else {
-                        when (val loc = locationProvider()) {
+                        when (val loc = resolveDeviceLocation()) {
                             is DeviceLocationOutcome.Granted -> loc.coords
                             DeviceLocationOutcome.PermissionDenied -> {
                                 return@ConnectorToolSpec ConnectorToolResult.Error(
                                     ConnectorErrorCode.PERMISSION_DENIED,
-                                    "Location permission is not granted. Ask the user to grant location permission or specify a city/address in 'near'."
+                                    "The user denied device location permission. Offer to search if they share a city or address in 'near'."
                                 )
                             }
                             DeviceLocationOutcome.Unavailable -> {
                                 return@ConnectorToolSpec ConnectorToolResult.Error(
                                     ConnectorErrorCode.NOT_FOUND,
-                                    "Current device location is unavailable. Ask the user for a starting city or address."
+                                    "Current device location could not be obtained (GPS/location services may be turned off). Ask the user to enable location services or provide a city/address."
                                 )
                             }
                         }
@@ -412,12 +606,14 @@ object MapsConnectorTools {
                         is ConnectorResult.Success -> {
                             val arr = JSONArray()
                             res.data.forEach { p ->
+                                val distKm = MapsLocationHelper.haversineKm(coords, DeviceCoords(p.latitude, p.longitude))
                                 arr.put(
                                     JSONObject()
                                         .put("name", p.name)
                                         .put("address", p.address)
                                         .put("latitude", p.latitude)
                                         .put("longitude", p.longitude)
+                                        .put("distance_km", distKm)
                                         .put("category", p.category)
                                         .put("maps_url", p.mapsUrl)
                                 )
@@ -425,6 +621,8 @@ object MapsConnectorTools {
                             ConnectorToolResult.Ok(
                                 JSONObject()
                                     .put("query", query)
+                                    .put("origin_lat", coords.latitude)
+                                    .put("origin_lon", coords.longitude)
                                     .put("radius_km", radius)
                                     .put("count", arr.length())
                                     .put("places", arr)
@@ -455,18 +653,18 @@ object MapsConnectorTools {
                             is ConnectorResult.Error -> return@ConnectorToolSpec mapError(g.code, g.message)
                         }
                     } else {
-                        when (val loc = locationProvider()) {
+                        when (val loc = resolveDeviceLocation()) {
                             is DeviceLocationOutcome.Granted -> "Current location" to loc.coords
                             DeviceLocationOutcome.PermissionDenied -> {
                                 return@ConnectorToolSpec ConnectorToolResult.Error(
                                     ConnectorErrorCode.PERMISSION_DENIED,
-                                    "Location permission is not granted. Ask the user to enable location permission or provide a starting address. Direct link: ${MapsConnectorService.buildGoogleMapsDirectionsUrl(destQuery)}"
+                                    "The user denied device location permission. Offer to route if they provide a starting address. Direct link: ${MapsConnectorService.buildGoogleMapsDirectionsUrl(destQuery)}"
                                 )
                             }
                             DeviceLocationOutcome.Unavailable -> {
                                 return@ConnectorToolSpec ConnectorToolResult.Error(
                                     ConnectorErrorCode.NOT_FOUND,
-                                    "Current device location is unavailable. Ask the user for a starting address. Direct link: ${MapsConnectorService.buildGoogleMapsDirectionsUrl(destQuery)}"
+                                    "Current device location could not be obtained (GPS/location services may be off). Ask the user for a starting address. Direct link: ${MapsConnectorService.buildGoogleMapsDirectionsUrl(destQuery)}"
                                 )
                             }
                         }
@@ -475,6 +673,7 @@ object MapsConnectorTools {
                         is ConnectorResult.Success -> g.data
                         is ConnectorResult.Error -> return@ConnectorToolSpec mapError(g.code, g.message)
                     }
+                    val mapsDirUrl = "https://www.google.com/maps/dir/?api=1&origin=${originCoords.latitude},${originCoords.longitude}&destination=${destCoords.latitude},${destCoords.longitude}&travelmode=$mode"
                     when (val route = geoClient.getDirections(originLabel, originCoords, destLabel, destCoords, mode)) {
                         is ConnectorResult.Success -> ConnectorToolResult.Ok(
                             JSONObject()
@@ -487,7 +686,20 @@ object MapsConnectorTools {
                                 .put("directions_url", route.data.directionsUrl)
                                 .put("provider", route.data.providerLabel)
                         )
-                        is ConnectorResult.Error -> mapError(route.code, route.message)
+                        is ConnectorResult.Error -> {
+                            val straightKm = MapsLocationHelper.haversineKm(originCoords, destCoords)
+                            ConnectorToolResult.Ok(
+                                JSONObject()
+                                    .put("origin", originLabel)
+                                    .put("destination", destLabel)
+                                    .put("mode", mode)
+                                    .put("straight_line_km", straightKm)
+                                    .put("routing_unavailable", true)
+                                    .put("note", "Road routing was temporarily unavailable (${route.message}). Reported straight-line Haversine distance; open Google Maps for live turn-by-turn directions.")
+                                    .put("directions_url", mapsDirUrl)
+                                    .put("provider", "Haversine fallback")
+                            )
+                        }
                     }
                 }
             ),
@@ -512,18 +724,18 @@ object MapsConnectorTools {
                             is ConnectorResult.Error -> return@ConnectorToolSpec mapError(g.code, g.message)
                         }
                     } else {
-                        when (val loc = locationProvider()) {
+                        when (val loc = resolveDeviceLocation()) {
                             is DeviceLocationOutcome.Granted -> "Current location" to loc.coords
                             DeviceLocationOutcome.PermissionDenied -> {
                                 return@ConnectorToolSpec ConnectorToolResult.Error(
                                     ConnectorErrorCode.PERMISSION_DENIED,
-                                    "Location permission is not granted. Provide a starting address or grant location permission."
+                                    "The user denied device location permission. Offer to estimate travel time if they share a starting address."
                                 )
                             }
                             DeviceLocationOutcome.Unavailable -> {
                                 return@ConnectorToolSpec ConnectorToolResult.Error(
                                     ConnectorErrorCode.NOT_FOUND,
-                                    "Current device location is unavailable. Provide a starting address."
+                                    "Current device location could not be obtained (GPS/location services may be off). Ask for a starting address."
                                 )
                             }
                         }
@@ -532,6 +744,7 @@ object MapsConnectorTools {
                         is ConnectorResult.Success -> g.data
                         is ConnectorResult.Error -> return@ConnectorToolSpec mapError(g.code, g.message)
                     }
+                    val mapsDirUrl = "https://www.google.com/maps/dir/?api=1&origin=${originCoords.latitude},${originCoords.longitude}&destination=${destCoords.latitude},${destCoords.longitude}&travelmode=$mode"
                     when (val route = geoClient.getDirections(originLabel, originCoords, destLabel, destCoords, mode)) {
                         is ConnectorResult.Success -> ConnectorToolResult.Ok(
                             JSONObject()
@@ -541,8 +754,22 @@ object MapsConnectorTools {
                                 .put("distance_km", route.data.distanceKm)
                                 .put("duration_minutes", route.data.durationMinutes)
                                 .put("directions_url", route.data.directionsUrl)
+                                .put("provider", route.data.providerLabel)
                         )
-                        is ConnectorResult.Error -> mapError(route.code, route.message)
+                        is ConnectorResult.Error -> {
+                            val straightKm = MapsLocationHelper.haversineKm(originCoords, destCoords)
+                            ConnectorToolResult.Ok(
+                                JSONObject()
+                                    .put("origin", originLabel)
+                                    .put("destination", destLabel)
+                                    .put("mode", mode)
+                                    .put("straight_line_km", straightKm)
+                                    .put("routing_unavailable", true)
+                                    .put("note", "Road routing was temporarily unavailable (${route.message}). Reported straight-line Haversine distance; open Google Maps for live ETA.")
+                                    .put("directions_url", mapsDirUrl)
+                                    .put("provider", "Haversine fallback")
+                            )
+                        }
                     }
                 }
             )
@@ -552,7 +779,7 @@ object MapsConnectorTools {
             statusProvider = { ConnectorConnectionStatus.CONNECTED },
             specs = specs,
             confirmationGate = confirmationGate,
-            extraPromptRules = "Use `maps_search_places` for named places, `maps_nearby_places` for proximity queries, and `maps_get_directions`/`maps_travel_time` for routes. If location permission is denied, ask for a starting address or permission grant."
+            extraPromptRules = "CRITICAL: When the user asks for something near 'me' or 'my location' (e.g. closest river, nearby coffee, directions from here), NEVER ask them to tell you their city first — call `maps_nearby_places`, `maps_get_directions`, or `maps_travel_time` directly without `near`/`origin` so Dune automatically shows the location permission bottom sheet and fetches real device coordinates. Always include distances (`distance_km`) and Google Maps links from the tool output."
         )
     }
 }

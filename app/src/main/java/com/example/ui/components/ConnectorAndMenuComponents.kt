@@ -432,6 +432,7 @@ fun ActiveConnectorsTopPill(
 fun InConversationConnectorsPopup(
     activeConnectorIds: Set<String>,
     isGoogleWorkspaceAuthorized: Boolean = false,
+    connectedAccountIds: Set<String> = emptySet(),
     onConnectGoogleWorkspace: () -> Unit = {},
     onManageConnectors: () -> Unit = {},
     onToggleConnector: (String) -> Unit,
@@ -516,6 +517,21 @@ fun InConversationConnectorsPopup(
                 modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)
             )
 
+            Text(
+                text = if (isRtl) {
+                    "الإيقاف يعطّل الأداة في هذه المحادثة فقط — حسابك يبقى متصلاً."
+                } else {
+                    "Turning off only disables it in this chat — your account stays connected."
+                },
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = uiFont,
+                    fontSize = 11.sp,
+                    textDirection = TextDirection.Content
+                ),
+                color = colors.muted,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -526,9 +542,19 @@ fun InConversationConnectorsPopup(
             ) {
                 WorkspaceConnector.entries.forEach { connector ->
                     val enabled = connector.id in activeConnectorIds
+                    val accountConnected = connector.id in connectedAccountIds || (
+                        isGoogleWorkspaceAuthorized && connector in setOf(
+                            WorkspaceConnector.DRIVE,
+                            WorkspaceConnector.GMAIL,
+                            WorkspaceConnector.DOCS,
+                            WorkspaceConnector.SHEETS
+                        )
+                    )
                     ConnectorToggleRow(
                         connector = connector,
                         enabled = enabled,
+                        accountConnected = accountConnected,
+                        isArabic = isRtl,
                         ringColor = borderColor,
                         fontFamily = uiFont,
                         onToggle = { onToggleConnector(connector.id) }
@@ -938,6 +964,8 @@ private fun ComposerSheetActionRow(
 private fun ConnectorToggleRow(
     connector: WorkspaceConnector,
     enabled: Boolean,
+    accountConnected: Boolean = false,
+    isArabic: Boolean = false,
     ringColor: Color,
     fontFamily: FontFamily,
     onToggle: () -> Unit
@@ -952,6 +980,11 @@ private fun ConnectorToggleRow(
         animationSpec = tween(150),
         label = "connector_row_bg"
     )
+    val accountBadge = when {
+        connector == WorkspaceConnector.MAPS -> if (isArabic) "جاهز" else "Ready"
+        accountConnected -> if (isArabic) "الحساب متصل" else "Account connected"
+        else -> if (isArabic) "غير متصل" else "Not connected"
+    }
 
     Row(
         modifier = Modifier
@@ -985,13 +1018,13 @@ private fun ConnectorToggleRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = connectorDescription(connector),
+                text = "${connectorDescription(connector)} · $accountBadge",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = fontFamily,
                     fontSize = 11.sp,
                     textDirection = TextDirection.Content
                 ),
-                color = colors.muted,
+                color = if (accountConnected || connector == WorkspaceConnector.MAPS) OnlineGreenDot else colors.muted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

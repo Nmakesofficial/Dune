@@ -843,6 +843,7 @@ internal fun PermissionsSubPage(
     isArabic: Boolean,
     uiFont: FontFamily,
     onRequestMic: () -> Unit,
+    onRequestNotifications: () -> Unit = {},
     onOpenAppSettings: () -> Unit
 ) {
     val colors = DuneTheme.colors
@@ -941,11 +942,15 @@ internal fun PermissionsSubPage(
         PermissionCard(
             icon = Icons.Outlined.NotificationsNone,
             title = if (isArabic) "الإشعارات" else "Notifications",
-            subtitle = if (isArabic) "تنبيهات اختيارية من إعدادات النظام" else "Optional system notification control",
+            subtitle = if (isArabic) "إجابات جاهزة عند خروجك من التطبيق والأتمتة المجدولة" else "Ready replies when away & scheduled automations",
             granted = hasNotif,
-            actionLabel = if (isArabic) "النظام" else "System",
-            isPrimaryAction = false,
-            onAction = onOpenAppSettings,
+            actionLabel = if (hasNotif) {
+                if (isArabic) "إدارة" else "Manage"
+            } else {
+                if (isArabic) "تفعيل" else "Enable"
+            },
+            isPrimaryAction = !hasNotif,
+            onAction = if (hasNotif) onOpenAppSettings else onRequestNotifications,
             uiFont = uiFont,
             cardBg = cardBg,
             cardBorder = cardBorder,

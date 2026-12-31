@@ -75,9 +75,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.model.AccountProfile
 import com.example.model.AppLanguage
 import com.example.model.DunePreferences
 import com.example.model.TrainingDataPrefs
@@ -219,17 +224,52 @@ fun AccountPage(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
+                        val normalizedPhotoUrl = remember(account.photoUrl) {
+                            AccountProfile.normalizePhotoUrl(account.photoUrl)
+                        }
+                        var photoLoaded by remember(normalizedPhotoUrl) { mutableStateOf(false) }
+                        var photoFailed by remember(normalizedPhotoUrl) { mutableStateOf(false) }
+                        val context = LocalContext.current
+
                         Box(
                             modifier = Modifier
                                 .size(104.dp)
                                 .clip(CircleShape)
-                                .background(colors.inputBg),
+                                .background(colors.inputBg)
+                                .border(
+                                    width = if (photoLoaded) 1.dp else 0.dp,
+                                    color = if (photoLoaded) dividerColor else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .testTag("account_hero_avatar"),
                             contentAlignment = Alignment.Center
                         ) {
-                            ThinAccountIcon(
-                                tint = colors.headingInk.copy(alpha = 0.9f),
-                                modifier = Modifier.size(54.dp)
-                            )
+                            if (!photoLoaded || normalizedPhotoUrl.isBlank() || photoFailed) {
+                                ThinAccountIcon(
+                                    tint = colors.headingInk.copy(alpha = 0.9f),
+                                    modifier = Modifier.size(54.dp)
+                                )
+                            }
+                            if (normalizedPhotoUrl.isNotBlank() && !photoFailed) {
+                                AsyncImage(
+                                    model = remember(context, normalizedPhotoUrl) {
+                                        ImageRequest.Builder(context)
+                                            .data(normalizedPhotoUrl)
+                                            .crossfade(true)
+                                            .build()
+                                    },
+                                    contentDescription = if (isArabic) "صورة الحساب" else "Account photo",
+                                    contentScale = ContentScale.Crop,
+                                    onSuccess = { photoLoaded = true },
+                                    onError = {
+                                        photoLoaded = false
+                                        photoFailed = true
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape)
+                                )
+                            }
                         }
                         Box(
                             modifier = Modifier

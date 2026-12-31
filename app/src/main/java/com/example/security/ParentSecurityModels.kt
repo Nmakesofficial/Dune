@@ -166,7 +166,8 @@ data class AuthenticatedUserInfo(
     val uid: String,
     val email: String,
     val emailVerified: Boolean,
-    val displayName: String
+    val displayName: String,
+    val photoUrl: String? = null
 )
 
 @Immutable

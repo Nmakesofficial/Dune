@@ -73,7 +73,8 @@ class PageFetcher(
         acceptLanguage: String = "en-US,en;q=0.9,ar;q=0.8",
         allowedContentTypes: Set<String> = DEFAULT_TEXT_CONTENT_TYPES,
         checkRobots: Boolean = respectRobotsTxt,
-        maxBytes: Long = maxResponseBytes
+        maxBytes: Long = maxResponseBytes,
+        userAgentOverride: String? = null
     ): Result<HttpFetchPayload> = withContext(Dispatchers.IO) {
         val initial = redirectValidator.validate(url)
         if (initial is RedirectValidator.ValidationResult.Blocked) {
@@ -85,11 +86,12 @@ class PageFetcher(
             return@withContext Result.failure(IllegalStateException("Blocked by site robots.txt policy"))
         }
 
+        val effectiveUserAgent = userAgentOverride?.takeIf { it.isNotBlank() } ?: userAgent
         var hops = 0
         while (hops <= maxRedirects) {
             val request = Request.Builder()
                 .url(current)
-                .header("User-Agent", userAgent)
+                .header("User-Agent", effectiveUserAgent)
                 .header("Accept", acceptHeader)
                 .header("Accept-Language", acceptLanguage)
                 .header("Cache-Control", "no-cache")

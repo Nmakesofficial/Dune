@@ -16,7 +16,8 @@ data class CoordinatedSearchResponse(
     val results: List<SearchResult>,
     val providersUsed: List<String>,
     val failures: List<String>,
-    val sitesUsed: List<String> = emptyList()
+    val sitesUsed: List<String> = emptyList(),
+    val intent: SearchIntentKind = SearchIntentKind.GENERAL_RESEARCH
 )
 
 /**
@@ -43,11 +44,13 @@ class SearchCoordinator(
         if (cleanQuery.isEmpty()) {
             return CoordinatedSearchResponse(cleanQuery, emptyList(), emptyList(), listOf("Empty query"))
         }
+        val intent = SearchClassifier.classify(cleanQuery)
         val resolvedLang = SearchLanguage.normalizeCode(
             languageCode.ifBlank { if (isArabic) "ar" else null },
             cleanQuery
         )
         val perProviderLimit = maxOf(maxResults, minDesiredResults).coerceIn(1, 12)
+        val activeProviders = selectProvidersForIntent(providers, intent)
 
         val buckets = mutableListOf<Pair<String, List<SearchResult>>>()
         val failures = mutableListOf<String>()
@@ -82,7 +85,8 @@ class SearchCoordinator(
                                         url = it.url,
                                         snippet = it.snippet,
                                         siteName = it.site,
-                                        providerName = "SearchProxy"
+                                        providerName = "SearchProxy",
+                                        reliability = SearchClassifier.assessReliability(it.url, it.site, "SearchProxy").label
                                     )
                                 }
                             )
@@ -101,7 +105,7 @@ class SearchCoordinator(
                 null
             }
 
-            val providerDeferreds = providers.map { provider ->
+            val providerDeferreds = activeProviders.map { provider ->
                 async {
                     try {
                         withTimeoutOrNull(providerTimeoutMs) {
@@ -135,7 +139,13 @@ class SearchCoordinator(
 
             for (outcome in outcomes) {
                 if (outcome.isSuccess && outcome.results.isNotEmpty()) {
-                    buckets.add(outcome.providerName to outcome.results)
+                    val labeled = outcome.results.map { item ->
+                        if (item.reliability.isNotBlank()) item
+                        else item.copy(
+                            reliability = SearchClassifier.assessReliability(item.url, item.siteName, outcome.providerName).label
+                        )
+                    }
+                    buckets.add(outcome.providerName to labeled)
                 } else {
                     val tag = if (outcome.blocked) "blocked" else "failed"
                     val msg = outcome.error?.takeIf { it.isNotBlank() } ?: "no results"
@@ -159,8 +169,42 @@ class SearchCoordinator(
             results = diverseResults,
             providersUsed = providersUsed,
             failures = failures,
-            sitesUsed = sitesUsed
+            sitesUsed = sitesUsed,
+            intent = intent
         )
+    }
+
+    private fun selectProvidersForIntent(
+        allProviders: List<SearchProvider>,
+        intent: SearchIntentKind
+    ): List<SearchProvider> {
+        if (allProviders.size <= 2) return allProviders
+        return when (intent) {
+            SearchIntentKind.ACADEMIC_RESEARCH -> allProviders.sortedBy {
+                when (it.name) {
+                    "arXiv" -> 0
+                    "Wikipedia" -> 1
+                    "BingRSS" -> 2
+                    "RSS" -> 3
+                    "HackerNews" -> 4
+                    else -> 5
+                }
+            }
+            SearchIntentKind.TECHNICAL_DOCS -> allProviders.sortedBy {
+                when (it.name) {
+                    "HackerNews" -> 0
+                    "BingRSS" -> 1
+                    "RSS" -> 2
+                    "arXiv" -> 3
+                    "Wikipedia" -> 4
+                    else -> 5
+                }
+            }
+            SearchIntentKind.RECENT_NEWS, SearchIntentKind.REAL_TIME -> allProviders.filter {
+                it.name != "arXiv"
+            }.ifEmpty { allProviders }
+            else -> allProviders.filter { it.name != "arXiv" && it.name != "HackerNews" }.ifEmpty { allProviders }
+        }
     }
 
     private fun interleaveDiverseResults(
@@ -171,6 +215,7 @@ class SearchCoordinator(
         if (buckets.isEmpty() || maxResults <= 0) return emptyList<SearchResult>() to emptyList()
 
         val seenUrls = HashSet<String>()
+        val seenPublisherTitles = HashSet<String>()
         val domainCounts = mutableMapOf<String, Int>()
         val primary = mutableListOf<SearchResult>()
         val overflow = mutableListOf<SearchResult>()
@@ -186,9 +231,14 @@ class SearchCoordinator(
                 while (idx < list.size) {
                     val candidate = list[idx++]
                     val key = normalizeUrlKey(candidate.url)
-                    if (!seenUrls.add(key)) continue
-                    progressed = true
                     val domain = extractDomainKey(candidate)
+                    val titleKey = "$domain|${candidate.title.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()}"
+                    // Deduplicate exact URLs and identical titles from the SAME publisher,
+                    // while keeping distinct publishers even when they report the same headline.
+                    if (!seenUrls.add(key) || (titleKey.length > domain.length + 3 && !seenPublisherTitles.add(titleKey))) {
+                        continue
+                    }
+                    progressed = true
                     val count = domainCounts.getOrDefault(domain, 0)
                     if (count < maxPerDomain) {
                         if (primary.size < maxResults) {
@@ -239,11 +289,14 @@ class SearchCoordinator(
                 ?.removePrefix("www.")
                 ?.removePrefix("m.")
                 ?.trim()
-            if (!hostFromUrl.isNullOrBlank()) return hostFromUrl
-            return result.siteName
+            if (!hostFromUrl.isNullOrBlank() && hostFromUrl != "news.google.com") {
+                return hostFromUrl
+            }
+            val site = result.siteName
                 .lowercase(Locale.ROOT)
                 .removePrefix("www.")
                 .trim()
+            return site.ifBlank { hostFromUrl.orEmpty() }
         }
     }
 }

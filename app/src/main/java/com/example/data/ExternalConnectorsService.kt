@@ -52,6 +52,19 @@ object ExternalConnectorCredentials {
     fun markGitHubExpired() = ConnectorTokenVault.markExpired(KEY_GITHUB_TOKEN)
     fun markFirebaseExpired() = ConnectorTokenVault.markExpired(KEY_FIREBASE_TOKEN)
 
+    fun clearGitHub() {
+        ConnectorTokenVault.remove(KEY_GITHUB_TOKEN)
+    }
+
+    fun clearFirebase() {
+        ConnectorTokenVault.remove(KEY_FIREBASE_TOKEN)
+        ConnectorTokenVault.remove(KEY_FIREBASE_API_KEY)
+    }
+
+    fun clearGoogleMapsKey() {
+        ConnectorTokenVault.remove(KEY_MAPS_API_KEY)
+    }
+
     fun clearAll() {
         ConnectorTokenVault.removeByPrefix(PREFIX)
     }

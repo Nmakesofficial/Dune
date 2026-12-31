@@ -723,9 +723,31 @@ class GeminiChatReplyRepository(
                             maxTotalToolCalls = if (isThinkingEnabled) 20 else if (useAutonomousBrowser) 12 else 8,
                             onToolStepStart = { toolName, providerId ->
                                 val label = when (providerId) {
+                                    "web_browser" -> when (toolName) {
+                                        "web_search" -> if (isArabic) "جاري البحث في الإنترنت…" else "Searching the web…"
+                                        "read_page", "open_url" -> if (isArabic) "جاري قراءة المصادر…" else "Reading sources…"
+                                        "research_topic" -> if (isArabic) "جاري مقارنة المصادر والمعلومات…" else "Comparing information…"
+                                        "extract_links" -> if (isArabic) "جاري استكشاف الروابط…" else "Checking links…"
+                                        else -> if (isArabic) "جاري البحث وقراءة الويب…" else "Searching & reading web…"
+                                    }
+                                    "maps" -> when (toolName) {
+                                        "maps_nearby_places" -> if (isArabic) "جاري البحث عن الأماكن القريبة…" else "Finding nearby places…"
+                                        "maps_get_directions", "maps_travel_time" -> if (isArabic) "جاري حساب المسار والمسافة…" else "Calculating route & distance…"
+                                        else -> if (isArabic) "جاري البحث في الخرائط…" else "Searching Maps…"
+                                    }
+                                    "gmail" -> if (isArabic) "جاري الوصول إلى Gmail…" else "Accessing Gmail…"
+                                    "github" -> if (isArabic) "جاري استرداد بيانات GitHub…" else "Retrieving GitHub information…"
+                                    "google_docs", "google_sheets", "google_drive" ->
+                                        if (isArabic) "جاري الوصول إلى Google Workspace…" else "Accessing Google Workspace…"
+                                    "firebase" -> if (isArabic) "جاري الوصول إلى Firebase…" else "Accessing Firebase…"
                                     "colab_mcp" -> if (isArabic) "تشغيل Google Colab · $toolName" else "Running Colab · $toolName"
                                     "website_mcp" -> if (isArabic) "تنفيذ أداة الموقع · $toolName" else "Running Website MCP · $toolName"
-                                    "web_browser" -> if (isArabic) "بحث وقراءة من الويب…" else "Searching & reading web…"
+                                    "custom_connectors" -> if (isArabic) "جاري الاتصال بالرابط المخصص…" else "Calling custom connector…"
+                                    "memory_history" -> when (toolName) {
+                                        "search_past_conversations", "get_conversation_thread" ->
+                                            if (isArabic) "جاري البحث في المحادثات السابقة…" else "Searching past conversations…"
+                                        else -> if (isArabic) "جاري تحديث الذاكرة…" else "Saving to memory…"
+                                    }
                                     else -> if (isArabic) "تنفيذ أداة · $toolName" else "Running tool · $toolName"
                                 }
                                 emitProgress(headline = label, step = label)

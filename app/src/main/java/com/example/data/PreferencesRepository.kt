@@ -108,6 +108,7 @@ class PreferencesRepository(private val context: Context) {
         // Account
         val DISPLAY_NAME = stringPreferencesKey("account_display_name")
         val EMAIL = stringPreferencesKey("account_email")
+        val PHOTO_URL = stringPreferencesKey("account_photo_url")
         val LAST_NAME_CHANGE_MS = longPreferencesKey("account_last_name_change_ms")
 
         // Usage counters (reset daily)
@@ -206,6 +207,7 @@ class PreferencesRepository(private val context: Context) {
                 account = AccountProfile(
                     displayName = prefs[Keys.DISPLAY_NAME]?.takeIf { it.isNotBlank() } ?: "Local Guest",
                     email = prefs[Keys.EMAIL]?.takeIf { it.isNotBlank() }.orEmpty(),
+                    photoUrl = AccountProfile.normalizePhotoUrl(prefs[Keys.PHOTO_URL]),
                     lastNameChangedMillis = prefs[Keys.LAST_NAME_CHANGE_MS] ?: 0L
                 ),
                 usage = UsageStats(
@@ -344,17 +346,27 @@ class PreferencesRepository(private val context: Context) {
     }
 
     /** Mirrors the Firebase Auth user; a different account never inherits the previous profile. */
-    suspend fun syncAccount(email: String, displayName: String) {
+    suspend fun syncAccount(email: String, displayName: String, photoUrl: String? = null) {
         context.duneDataStore.edit { prefs ->
             val cleanEmail = email.trim()
             val cleanName = displayName.trim()
+            val normalizedPhoto = AccountProfile.normalizePhotoUrl(photoUrl)
             val accountChanged = !prefs[Keys.EMAIL].equals(cleanEmail, ignoreCase = true)
             prefs[Keys.EMAIL] = cleanEmail
             if (cleanName.isNotEmpty() && (accountChanged || prefs[Keys.DISPLAY_NAME].isNullOrBlank())) {
                 prefs[Keys.DISPLAY_NAME] = cleanName
                 if (accountChanged) prefs[Keys.LAST_NAME_CHANGE_MS] = 0L
             }
+            if (normalizedPhoto.isNotEmpty()) {
+                prefs[Keys.PHOTO_URL] = normalizedPhoto
+            } else if (accountChanged) {
+                prefs.remove(Keys.PHOTO_URL)
+            }
         }
+    }
+
+    suspend fun clearAccountPhoto() {
+        context.duneDataStore.edit { it.remove(Keys.PHOTO_URL) }
     }
 
     suspend fun updateConnectedStore(name: String, platform: String, url: String) {

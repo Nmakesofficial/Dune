@@ -47,7 +47,9 @@ import androidx.compose.material.icons.outlined.FamilyRestroom
 import androidx.compose.material.icons.outlined.FontDownload
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Speed
@@ -107,6 +109,11 @@ import com.example.security.ParentSecurityRoute
 import com.example.security.ParentSecurityViewModel
 import com.example.ui.components.parentsecurity.ParentSecurityRoot
 import com.example.ui.components.parentsecurity.rememberParentSecurityTokens
+import com.example.memory.AiMemoryState
+import com.example.memory.MemoryCategory
+import com.example.memory.MemorySettingsSubPage
+import com.example.notifications.NotificationAutomation
+import com.example.notifications.NotificationPreferences
 import com.example.ui.theme.MomentumGreen
 import com.example.ui.theme.MomentumGreenDark
 import com.example.ui.theme.DuneTheme
@@ -122,6 +129,8 @@ internal enum class SettingsSubPage {
     PLANS,
     PLAN_DETAIL,
     PERMISSIONS,
+    NOTIFICATIONS,
+    MEMORY,
     ADS,
     ABOUT,
     ADMIN
@@ -156,13 +165,36 @@ fun SettingsPage(
     onShareParentalDigest: (String, String) -> Unit,
     onSelectPlan: (SubscriptionPlan) -> Unit,
     onUpdateAds: (AdsPreferences) -> Unit,
+    notificationPrefs: NotificationPreferences = NotificationPreferences(),
+    notificationAutomations: List<NotificationAutomation> = emptyList(),
+    onUpdateNotificationPrefs: (NotificationPreferences) -> Unit = {},
+    onCheckStoreFeedNow: () -> Unit = {},
+    onUpsertAutomation: (NotificationAutomation) -> Unit = {},
+    onToggleAutomation: (String, Boolean) -> Unit = { _, _ -> },
+    onDeleteAutomation: (String) -> Unit = {},
+    onRunAutomationNow: (String) -> Unit = {},
+    openNotificationsInitially: Boolean = false,
+    onConsumedInitialNotificationsPage: () -> Unit = {},
+    memoryState: AiMemoryState = AiMemoryState(),
+    onSetMemoryEnabled: (Boolean) -> Unit = {},
+    onUpsertMemory: (text: String, category: MemoryCategory, importance: Int, editingId: String?) -> Unit = { _, _, _, _ -> },
+    onDeleteMemory: (String) -> Unit = {},
+    onClearAllMemories: () -> Unit = {},
     securityViewModel: ParentSecurityViewModel,
     adminViewModel: AdminViewModel? = null,
     modifier: Modifier = Modifier
 ) {
     val securityState by securityViewModel.uiState.collectAsStateWithLifecycle()
     val adminState = adminViewModel?.uiState?.collectAsStateWithLifecycle()?.value
-    var currentPage by remember { mutableStateOf(SettingsSubPage.OVERVIEW) }
+    var currentPage by remember {
+        mutableStateOf(if (openNotificationsInitially) SettingsSubPage.NOTIFICATIONS else SettingsSubPage.OVERVIEW)
+    }
+    androidx.compose.runtime.LaunchedEffect(openNotificationsInitially) {
+        if (openNotificationsInitially) {
+            currentPage = SettingsSubPage.NOTIFICATIONS
+            onConsumedInitialNotificationsPage()
+        }
+    }
     var selectedPlanDetail by remember { mutableStateOf(preferences.plan) }
     val handleBack: () -> Unit = {
         currentPage = when (currentPage) {
@@ -199,17 +231,22 @@ fun SettingsPage(
                 PackageManager.PERMISSION_GRANTED
         )
     }
-    val hasNotif = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
+    var hasNotif by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        )
     }
     val micPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> hasMic = granted }
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> hasNotif = granted }
 
     var activeLegalDialog by remember { mutableStateOf<String?>(null) }
     var showDigestDialog by remember { mutableStateOf(false) }
@@ -244,6 +281,8 @@ fun SettingsPage(
         SettingsSubPage.PLANS -> if (isArabic) "الباقات والعروض" else "Subscription Plans"
         SettingsSubPage.PLAN_DETAIL -> planDisplayName(selectedPlanDetail, isArabic)
         SettingsSubPage.PERMISSIONS -> if (isArabic) "أذونات الهاتف" else "Permissions"
+        SettingsSubPage.NOTIFICATIONS -> if (isArabic) "الإشعارات والأتمتة" else "Notifications"
+        SettingsSubPage.MEMORY -> if (isArabic) "ذاكرة الذكاء الاصطناعي" else "AI Memory"
         SettingsSubPage.ADS -> if (isArabic) "الإعلانات" else "Ads Controls"
         SettingsSubPage.ABOUT -> if (isArabic) "عن التطبيق" else "About Dune"
         SettingsSubPage.ADMIN -> if (isArabic) "لوحة المشرف" else "Admin Dashboard"
@@ -273,6 +312,8 @@ fun SettingsPage(
             "$${selectedPlanDetail.monthlyUsd}/mo"
         }
         SettingsSubPage.PERMISSIONS -> if (isArabic) "صلاحيات النظام" else "System access"
+        SettingsSubPage.NOTIFICATIONS -> if (isArabic) "التنبيهات والملخصات المجدولة" else "Alerts & scheduled briefings"
+        SettingsSubPage.MEMORY -> if (isArabic) "تفاصيل مهمة فقط · حد صغير" else "Key details only · compact cap"
         SettingsSubPage.ADS -> if (isArabic) "الشفافية والخصوصية" else "Privacy controls"
         SettingsSubPage.ABOUT -> "v${BuildConfig.VERSION_NAME}"
         SettingsSubPage.ADMIN -> {
@@ -442,6 +483,7 @@ fun SettingsPage(
                         isVerifiedAdmin = adminState?.isVerifiedAdmin == true,
                         adminPendingUsersCount = adminState?.pendingCount ?: 0,
                         adminAccessWarning = adminState?.errorMessage,
+                        memoryCountHint = if (memoryState.enabled) "${memoryState.items.size}/${memoryState.maxItems}" else if (isArabic) "متوقف" else "Off",
                         onNavigate = { currentPage = it },
                         onLanguageChanged = onLanguageChanged,
                         onToggleGhostMode = onToggleGhostMode,
@@ -547,7 +589,40 @@ fun SettingsPage(
                         isArabic = isArabic,
                         uiFont = uiFont,
                         onRequestMic = { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        onRequestNotifications = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                openAppSettings()
+                            }
+                        },
                         onOpenAppSettings = openAppSettings
+                    )
+
+                    SettingsSubPage.NOTIFICATIONS -> NotificationsSettingsSubPage(
+                        notificationPrefs = notificationPrefs,
+                        automations = notificationAutomations,
+                        connectedStoreName = preferences.connectedStoreName,
+                        connectedStoreUrl = preferences.connectedStoreUrl,
+                        isArabic = isArabic,
+                        uiFont = uiFont,
+                        onUpdatePrefs = onUpdateNotificationPrefs,
+                        onCheckStoreFeedNow = onCheckStoreFeedNow,
+                        onUpsertAutomation = onUpsertAutomation,
+                        onToggleAutomation = onToggleAutomation,
+                        onDeleteAutomation = onDeleteAutomation,
+                        onRunAutomationNow = onRunAutomationNow,
+                        onOpenAppSettings = openAppSettings
+                    )
+
+                    SettingsSubPage.MEMORY -> MemorySettingsSubPage(
+                        memoryState = memoryState,
+                        isArabic = isArabic,
+                        uiFont = uiFont,
+                        onToggleEnabled = onSetMemoryEnabled,
+                        onSaveMemory = onUpsertMemory,
+                        onDeleteMemory = onDeleteMemory,
+                        onClearAll = onClearAllMemories
                     )
 
                     SettingsSubPage.ADS -> AdsSubPage(
@@ -637,6 +712,7 @@ private fun SettingsOverviewContent(
     isVerifiedAdmin: Boolean,
     adminPendingUsersCount: Int,
     adminAccessWarning: String?,
+    memoryCountHint: String = "",
     onNavigate: (SettingsSubPage) -> Unit,
     onLanguageChanged: (AppLanguage) -> Unit,
     onToggleGhostMode: () -> Unit,
@@ -871,6 +947,23 @@ private fun SettingsOverviewContent(
                 uiFont = uiFont
             )
             SettingsGroupedCard {
+                SettingsNavRow(
+                    icon = Icons.Outlined.NotificationsNone,
+                    title = if (isArabic) "الإشعارات والأتمتة" else "Notifications & automations",
+                    uiFont = uiFont,
+                    tag = "settings_nav_notifications",
+                    onClick = { onNavigate(SettingsSubPage.NOTIFICATIONS) }
+                )
+                SettingsInsetDivider()
+                SettingsNavRow(
+                    icon = Icons.Outlined.Psychology,
+                    title = if (isArabic) "ذاكرة الذكاء الاصطناعي" else "AI Memory",
+                    trailingHint = memoryCountHint,
+                    uiFont = uiFont,
+                    tag = "settings_nav_memory",
+                    onClick = { onNavigate(SettingsSubPage.MEMORY) }
+                )
+                SettingsInsetDivider()
                 SettingsNavRow(
                     icon = Icons.Outlined.Campaign,
                     title = if (isArabic) "التحكم في الإعلانات" else "Ads controls",

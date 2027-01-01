@@ -32,6 +32,9 @@ class EduAndPronunciationTest {
     @Test
     fun beautifyInlineProse_formatsMathAndPreservesNonFormulas() {
         assertEquals("Energy: E = mc²", EduRichFormatter.beautifyInlineProse("Energy: E = mc^2"))
+        assertEquals("Exp: eˣ⁺¹", EduRichFormatter.beautifyInlineProse("Exp: e^{x+1}"))
+        assertEquals("Sub: aₙ", EduRichFormatter.beautifyInlineProse("Sub: \$a_{n}\$"))
+        assertEquals("Ion: SO₄²⁻", EduRichFormatter.beautifyInlineProse("Ion: \\ce{SO4^{2-}}"))
         assertEquals("Angles: α + β = π", EduRichFormatter.beautifyInlineProse("Angles: \$\\alpha + \\beta = \\pi\$"))
         assertEquals("Speed: m/s²", EduRichFormatter.beautifyInlineProse("Speed: m/s^2"))
         assertEquals("Small: 10⁻³", EduRichFormatter.beautifyInlineProse("Small: 10^-3"))

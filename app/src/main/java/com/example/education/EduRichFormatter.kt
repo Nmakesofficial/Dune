@@ -177,7 +177,7 @@ object EduRichFormatter {
 
     // Matches standalone power/ion notation like x^2, mc^2, 10^-3, cm^3, e^{x+1}, SO₄^2-, Ca^2+.
     private val BARE_CARET_REGEX = Regex(
-        """([A-Za-z0-9₀-₉)\]])\^(\{[^}]+}|\d+[+-]|[+-]?\d+|[+-]|[A-Za-z])"""
+        """([A-Za-z0-9₀-₉)\]])\^(\{[^}]+\}|\d+[+-]|[+-]?\d+|[+-]|[A-Za-z])"""
     )
 
     // Matches bare ion formulas like SO42-, CO32-, PO43-, Ca2+, Fe3+, Mg2+ before subscripting.
@@ -380,11 +380,11 @@ object EduRichFormatter {
             .replace("<->", "⇌").replace("<=>", "⇌").replace("->", "→")
 
         if (!keepCaretsAndUnderscores) {
-            s = Regex("""\^(\{[^}]+}|[+-]?\d+|[A-Za-z+-])""").replace(s) { m ->
+            s = Regex("""\^(\{[^}]+\}|[+-]?\d+|[A-Za-z+-])""").replace(s) { m ->
                 val inner = m.groupValues[1].removeSurrounding("{", "}")
                 toSuperscriptUnicode(inner) ?: m.value
             }
-            s = Regex("""_(\{[^}]+}|[+-]?\d+|[A-Za-z+-])""").replace(s) { m ->
+            s = Regex("""_(\{[^}]+\}|[+-]?\d+|[A-Za-z+-])""").replace(s) { m ->
                 val inner = m.groupValues[1].removeSurrounding("{", "}")
                 toSubscriptUnicode(inner) ?: m.value
             }
@@ -414,7 +414,7 @@ object EduRichFormatter {
         var s = inner.trim()
             .replace("<->", "⇌").replace("<=>", "⇌").replace("->", "→")
         s = CHEM_FORMULA_REGEX.replace(s) { m -> toChemicalSubscripts(m.groupValues[1]) }
-        s = Regex("""\^(\{[^}]+}|\d?[+-])""").replace(s) { m ->
+        s = Regex("""\^(\{[^}]+\}|\d?[+-])""").replace(s) { m ->
             toSuperscriptUnicode(m.groupValues[1].removeSurrounding("{", "}")) ?: m.value
         }
         return s
